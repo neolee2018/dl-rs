@@ -19,10 +19,14 @@ percent-encoding.workspace = true
 sha2.workspace = true
 hex.workspace = true
 url.workspace = true
+roxmltree = "0.20"
+aes = "0.8"
+cbc = { version = "0.1", features = ["alloc"] }
 
 [dev-dependencies]
 axum = "0.8"
 rand = "0.9"
+tower-http = { version = "0.6", features = ["fs"] }
 percent-encoding = "2"
 serde = { version = "1", features = ["derive"] }
 tokio = { version = "1", features = ["full", "test-util"] }

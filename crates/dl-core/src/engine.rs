@@ -43,7 +43,7 @@ impl CancelHandle {
     pub fn is_cancelled(&self) -> bool {
         self.flag.load(SeqCst)
     }
-    async fn cancelled(&self) {
+    pub(crate) async fn cancelled(&self) {
         loop {
             let n = self.notify.notified();
             if self.is_cancelled() {
@@ -57,11 +57,11 @@ impl CancelHandle {
 /// Live numbers for a progress bar; poll it from the UI.
 #[derive(Default)]
 pub struct Progress {
-    total: AtomicU64,      // u64::MAX = unknown
-    downloaded: AtomicU64, // bytes on disk
-    connections: AtomicUsize,
-    resumable: AtomicBool,
-    file: Mutex<Option<PathBuf>>,
+    pub(crate) total: AtomicU64,      // u64::MAX = unknown
+    pub(crate) downloaded: AtomicU64, // bytes on disk
+    pub(crate) connections: AtomicUsize,
+    pub(crate) resumable: AtomicBool,
+    pub(crate) file: Mutex<Option<PathBuf>>,
 }
 
 impl Progress {
@@ -96,6 +96,20 @@ pub struct Downloader {
 
 impl Downloader {
     pub fn new(opts: DownloadOptions) -> Result<Self> {
+        let client = build_client(&opts)?;
+        let progress = Arc::new(Progress::default());
+        progress.total.store(u64::MAX, Relaxed);
+        Ok(Self {
+            opts,
+            client,
+            cancel: CancelHandle::default(),
+            progress,
+        })
+    }
+}
+
+pub(crate) fn build_client(opts: &DownloadOptions) -> Result<Client> {
+    {
         let mut b = Client::builder()
             .http1_only() // separate TCP connections are what make segmenting fast
             .connect_timeout(opts.connect_timeout)
@@ -108,17 +122,11 @@ impl Downloader {
         } else if !opts.system_proxy {
             b = b.no_proxy();
         }
-        let client = b.build()?;
-        let progress = Arc::new(Progress::default());
-        progress.total.store(u64::MAX, Relaxed);
-        Ok(Self {
-            opts,
-            client,
-            cancel: CancelHandle::default(),
-            progress,
-        })
+        Ok(b.build()?)
     }
+}
 
+impl Downloader {
     pub fn cancel_handle(&self) -> CancelHandle {
         self.cancel.clone()
     }

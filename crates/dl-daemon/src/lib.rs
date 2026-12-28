@@ -7,7 +7,8 @@
 //! * pause = cancel with progress saved; resume = back to the queue
 
 use anyhow::{Context, Result};
-use dl_core::{CancelHandle, DlError, DownloadOptions, Downloader, Progress};
+use dl_core::{CancelHandle, DlError, DownloadOptions, Job, Progress};
+
 use dl_ipc::{Endpoint, Envelope, NewTask, Request, Response, Status, TaskInfo};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -400,7 +401,9 @@ impl Daemon {
                     }
                     o
                 });
-                match built.and_then(|o| Downloader::new(o).map_err(Into::into)) {
+                match built
+                    .and_then(|o| Job::new(o, t.rec.spec.kind.as_deref()).map_err(Into::into))
+                {
                     Ok(dl) => {
                         t.run = Some(Running {
                             cancel: dl.cancel_handle(),
@@ -428,7 +431,7 @@ impl Daemon {
         }
     }
 
-    async fn run_task(self, id: u64, dl: Downloader, needs_name: bool) {
+    async fn run_task(self, id: u64, dl: Job, needs_name: bool) {
         let progress = dl.progress();
         let fut = dl.run();
         tokio::pin!(fut);

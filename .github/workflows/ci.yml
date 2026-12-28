@@ -16,6 +16,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - if: runner.os == 'Windows'
         uses: ilammy/setup-nasm@v1
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --workspace
       - uses: actions/setup-node@v4

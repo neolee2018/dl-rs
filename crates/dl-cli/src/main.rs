@@ -1,6 +1,6 @@
 use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand};
-use dl_core::{DlError, DownloadOptions, Downloader};
+use dl_core::{DlError, DownloadOptions, Job};
 use indicatif::{HumanBytes, ProgressBar, ProgressStyle};
 use std::path::PathBuf;
 use std::time::Duration;
@@ -61,6 +61,9 @@ struct Args {
     /// Seconds without data before a connection is restarted
     #[arg(long, default_value_t = 30)]
     read_timeout: u64,
+    /// What the URL is: auto (guess from .m3u8 / .mpd), file, hls or dash
+    #[arg(long, default_value = "auto")]
+    kind: String,
     /// Hide the progress bar
     #[arg(short, long)]
     quiet: bool,
@@ -100,6 +103,9 @@ enum Cmd {
         referer: Option<String>,
         #[arg(long)]
         user_agent: Option<String>,
+        /// auto, file, hls or dash
+        #[arg(long, default_value = "auto")]
+        kind: String,
     },
     /// Show the queue
     List {
@@ -214,6 +220,7 @@ async fn run_cmd(cmd: Cmd) -> Result<()> {
             headers,
             referer,
             user_agent,
+            kind,
         } => {
             let mut hs = parse_headers(&headers)?;
             if let Some(r) = referer {
@@ -229,7 +236,7 @@ async fn run_cmd(cmd: Cmd) -> Result<()> {
                 dir,
                 filename: output,
                 connections,
-                kind: None,
+                kind: (kind != "auto").then_some(kind),
             };
             let exe = std::env::current_exe()?;
             let state = dl_ipc::state_dir();
@@ -317,7 +324,8 @@ async fn main() -> Result<()> {
         opts.headers.push(("Referer".into(), r));
     }
 
-    let dl = Downloader::new(opts).context("creating downloader")?;
+    let kind = (a.kind != "auto").then_some(a.kind.as_str());
+    let dl = Job::new(opts, kind).context("creating downloader")?;
     let cancel = dl.cancel_handle();
     tokio::spawn(async move {
         if tokio::signal::ctrl_c().await.is_ok() {

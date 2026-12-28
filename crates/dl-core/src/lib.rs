@@ -15,11 +15,15 @@ pub mod engine;
 pub mod error;
 pub mod fileio;
 pub mod filename;
+pub mod job;
 pub mod probe;
 pub mod ratelimit;
 pub mod segments;
 pub mod state;
+pub mod stream;
 
 pub use config::DownloadOptions;
 pub use engine::{CancelHandle, Downloader, Progress};
 pub use error::DlError;
+pub use job::Job;
+pub use stream::{StreamDownloader, StreamKind};

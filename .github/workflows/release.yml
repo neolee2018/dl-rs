@@ -58,21 +58,65 @@ jobs:
             dl-rs-*.zip
             dl-rs-*.tar.gz
 
+  gui:
+    runs-on: windows-latest
+    env:
+      TAG: ${{ github.event.inputs.tag || github.ref_name }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.tag || github.ref }}
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: ilammy/setup-nasm@v1
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            . -> target
+            gui/src-tauri -> target
+      - name: build CLI tools bundled with the app
+        run: cargo build --release -p dl-cli -p dl-nmhost
+      - name: build app + installer
+        working-directory: gui
+        run: npx --yes @tauri-apps/cli@2 build
+      - name: collect
+        shell: bash
+        run: |
+          set -e
+          setup=$(ls gui/src-tauri/target/release/bundle/nsis/*-setup.exe | head -1)
+          cp "$setup" "dl-rs-${TAG}-windows-x64-setup.exe"
+          # portable build: same files the installer lays down
+          d="dl-rs-${TAG}-windows-x64-portable"
+          mkdir -p "$d"
+          cp gui/src-tauri/target/release/dl-rs.exe target/release/dl.exe target/release/dl-nmhost.exe "$d/"
+          cp -r extension "$d/extension"
+          rm -rf "$d/extension/test" "$d/extension/package.json"
+          cp packaging/install.bat packaging/uninstall.bat README.md "$d/"
+          7z a "$d.zip" "$d" > /dev/null
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-gui
+          path: |
+            dl-rs-*-setup.exe
+            dl-rs-*-portable.zip
+
   publish:
-    needs: build
+    needs: [build, gui]
     runs-on: ubuntu-latest
     env:
       TAG: ${{ github.event.inputs.tag || github.ref_name }}
     steps:
       - uses: actions/download-artifact@v4
         with: { merge-multiple: true }
-      - run: sha256sum dl-rs-*.zip dl-rs-*.tar.gz > SHA256SUMS.txt && cat SHA256SUMS.txt
+      - run: sha256sum dl-rs-*.exe dl-rs-*.zip dl-rs-*.tar.gz > SHA256SUMS.txt && cat SHA256SUMS.txt
       - uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ env.TAG }}
           name: dl-rs ${{ env.TAG }}
           prerelease: true
           files: |
+            dl-rs-*.exe
             dl-rs-*.zip
             dl-rs-*.tar.gz
             SHA256SUMS.txt

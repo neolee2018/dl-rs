@@ -2,3 +2,4 @@ target/
 *.dlpart
 *.dlstate
 *.dlstate.tmp
+gui/src-tauri/gen/

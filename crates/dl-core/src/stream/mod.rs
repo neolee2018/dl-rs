@@ -207,10 +207,7 @@ impl StreamDownloader {
         let stem = Url::parse(&self.opts.url)
             .ok()
             .and_then(|u| {
-                let last = u
-                    .path_segments()?
-                    .rfind(|s| !s.is_empty())?
-                    .to_string();
+                let last = u.path_segments()?.rfind(|s| !s.is_empty())?.to_string();
                 let stem = last
                     .rsplit_once('.')
                     .map(|(s, _)| s.to_string())

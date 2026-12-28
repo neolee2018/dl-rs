@@ -24,3 +24,24 @@ jobs:
         with: { node-version: 22 }
       - run: npm test
         working-directory: extension
+
+  gui:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: ilammy/setup-nasm@v1
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            . -> target
+            gui/src-tauri -> target
+      - run: cargo build --release -p dl-cli -p dl-nmhost
+      - working-directory: gui
+        run: npx --yes @tauri-apps/cli@2 build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-setup
+          path: gui/src-tauri/target/release/bundle/nsis/*-setup.exe

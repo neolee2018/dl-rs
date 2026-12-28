@@ -1,0 +1,21 @@
+{
+  "bundle": {
+    "resources": {
+      "../../target/release/dl.exe": "dl.exe",
+      "../../target/release/dl-nmhost.exe": "dl-nmhost.exe",
+      "../../extension/": "extension/"
+    },
+    "windows": {
+      "nsis": {
+        "installMode": "currentUser",
+        "installerHooks": "./installer-hooks.nsh",
+        "languages": [
+          "SimpChinese",
+          "English"
+        ],
+        "displayLanguageSelector": true,
+        "installerIcon": "icons/icon.ico"
+      }
+    }
+  }
+}

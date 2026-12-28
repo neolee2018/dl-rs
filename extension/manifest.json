@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "dl-rs",
-  "version": "0.2.0",
+  "version": "0.4.0",
   "description": "Hand browser downloads to dl-rs and detect media streams on the page.",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAjDjFsJg8BTtpbQOkCV0am9FbOcl/rrpLTN/+EnR4PcFh9UQQyfw7DW5+B8A3zUzB3nZ77+mzVYZCNodLScDg+a7t99dllNnCA5ey1wy8SLOL5WBXUwNUN9KjZ4FOHxY+WMdPeNOwGV405u/ula99i4jy8YVr7L+xT6b6qWqB0lNml5xN9iS9D0G23IEThUUCm1R8VHG1/KmWh/k4IkvsbBkMY4Kg7FlqKLK5Xz7vEsoQ3m54s+wPbstiVdcqDSRCTFSho40kWpmMYne3/ULWmqtuYzNSFFJF4Jwyf8eg3+Qjgjo3FO4K024qyWeMqd3ldD8Ko0Mrw5jUKy8d1ayGoQIDAQAB",
   "minimum_chrome_version": "116",

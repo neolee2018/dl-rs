@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>dl-rs</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header>
+    <div class="brand">dl-rs</div>
+    <form id="add">
+      <input id="url" type="text" placeholder="粘贴下载链接、m3u8 或 mpd 地址，回车添加" autocomplete="off" spellcheck="false">
+      <select id="kind" title="类型">
+        <option value="auto">自动</option>
+        <option value="file">文件</option>
+        <option value="hls">HLS</option>
+        <option value="dash">DASH</option>
+      </select>
+      <button type="submit" class="primary">添加</button>
+    </form>
+    <button id="settings-btn" class="icon" title="设置">⚙</button>
+  </header>
+
+  <nav id="filters">
+    <button data-f="all" class="on">全部</button>
+    <button data-f="active">下载中</button>
+    <button data-f="done">已完成</button>
+    <button data-f="failed">失败</button>
+    <span class="spacer"></span>
+    <span id="summary"></span>
+    <button id="clear" class="ghost">清除已完成</button>
+  </nav>
+
+  <main>
+    <table>
+      <thead><tr><th class="name">文件</th><th>大小</th><th class="prog">进度</th><th>速度</th><th>状态</th><th class="act"></th></tr></thead>
+      <tbody id="rows"></tbody>
+    </table>
+    <div id="empty">队列是空的。粘贴一个链接，或在浏览器里点下载。</div>
+  </main>
+
+  <div id="error" hidden></div>
+
+  <dialog id="settings">
+    <form method="dialog">
+      <h2>设置</h2>
+      <label>默认下载目录<input id="s-dir" type="text"></label>
+      <label>同时下载任务数<input id="s-max" type="number" min="1" max="16"></label>
+      <label>每个任务的连接数<input id="s-conn" type="number" min="1" max="32"></label>
+      <h3>浏览器集成</h3>
+      <p class="hint">注册本地桥接后，在 Chrome / Edge 打开扩展页面，开启开发者模式，"加载已解压的扩展程序"，选择：</p>
+      <code id="ext-dir"></code>
+      <div class="row">
+        <button type="button" id="bridge">注册浏览器桥接</button>
+        <span id="bridge-msg" class="hint"></span>
+      </div>
+      <div class="row end">
+        <span id="ver" class="hint"></span>
+        <button value="cancel" class="ghost">取消</button>
+        <button id="s-save" value="save" class="primary">保存</button>
+      </div>
+    </form>
+  </dialog>
+
+  <script src="app.js"></script>
+</body>
+</html>

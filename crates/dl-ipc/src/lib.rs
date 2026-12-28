@@ -66,6 +66,17 @@ pub struct TaskInfo {
     pub kind: Option<String>,
 }
 
+/// Daemon settings that clients may change; absent fields stay as they are.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct Settings {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_active: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_dir: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connections: Option<usize>,
+}
+
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 #[serde(tag = "cmd", rename_all = "lowercase")]
 pub enum Request {
@@ -87,6 +98,11 @@ pub enum Request {
     },
     /// Drop finished and failed tasks from the list.
     Clear,
+    /// Read settings, or change some of them and read the result.
+    Config {
+        #[serde(default)]
+        set: Option<Settings>,
+    },
     Shutdown,
 }
 
@@ -101,6 +117,8 @@ pub struct Response {
     pub tasks: Option<Vec<TaskInfo>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settings: Option<Settings>,
 }
 
 impl Response {

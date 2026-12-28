@@ -316,3 +316,24 @@ async fn shutdown_and_restart_resumes_over_tcp() {
     d.handle(Request::Shutdown);
     srv.await.unwrap().unwrap();
 }
+
+#[tokio::test]
+async fn settings_persist_and_apply() {
+    let t = tmp();
+    let d = Daemon::load(cfg(&t)).unwrap();
+    let r = d.handle(Request::Config {
+        set: Some(dl_ipc::Settings {
+            max_active: Some(5),
+            default_dir: Some(t.0.join("x").to_string_lossy().into()),
+            connections: Some(99),
+        }),
+    });
+    let s = r.settings.unwrap();
+    assert_eq!(s.max_active, Some(5));
+    assert_eq!(s.connections, Some(32), "clamped");
+    // a new daemon reads settings.json
+    let d2 = Daemon::load(cfg(&t)).unwrap();
+    let s2 = d2.handle(Request::Config { set: None }).settings.unwrap();
+    assert_eq!(s2.max_active, Some(5));
+    assert!(s2.default_dir.unwrap().ends_with("x"));
+}

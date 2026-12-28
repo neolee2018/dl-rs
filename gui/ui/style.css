@@ -1,0 +1,54 @@
+:root {
+  --bg: #f8fafc; --panel: #fff; --line: #e5e7eb; --text: #0f172a; --muted: #64748b;
+  --blue: #2563eb; --green: #16a34a; --red: #dc2626; --amber: #d97706;
+  font: 13px "Segoe UI", system-ui, -apple-system, "Microsoft YaHei", sans-serif;
+  color-scheme: light dark;
+}
+@media (prefers-color-scheme: dark) {
+  :root { --bg: #0b1220; --panel: #111827; --line: #1f2937; --text: #e5e7eb; --muted: #94a3b8; }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text); height: 100vh; display: flex; flex-direction: column; }
+header { display: flex; gap: 12px; align-items: center; padding: 12px 16px; background: var(--panel); border-bottom: 1px solid var(--line); }
+.brand { font-weight: 700; font-size: 15px; }
+#add { flex: 1; display: flex; gap: 8px; }
+#url { flex: 1; }
+input, select { font: inherit; color: inherit; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 7px 10px; }
+input:focus, select:focus { outline: 2px solid color-mix(in srgb, var(--blue) 40%, transparent); border-color: var(--blue); }
+button { font: inherit; border: 1px solid var(--line); background: var(--panel); color: var(--text); border-radius: 6px; padding: 6px 12px; cursor: pointer; }
+button:hover { border-color: var(--blue); }
+button.primary { background: var(--blue); border-color: var(--blue); color: #fff; }
+button.ghost { border-color: transparent; background: transparent; }
+button.icon { font-size: 16px; padding: 4px 9px; }
+button:disabled { opacity: .5; cursor: default; }
+nav { display: flex; gap: 4px; align-items: center; padding: 8px 16px; border-bottom: 1px solid var(--line); }
+nav button { border-color: transparent; background: transparent; }
+nav button.on { background: color-mix(in srgb, var(--blue) 12%, transparent); color: var(--blue); }
+.spacer { flex: 1; }
+#summary { color: var(--muted); margin-right: 8px; }
+main { flex: 1; overflow: auto; }
+table { width: 100%; border-collapse: collapse; table-layout: fixed; }
+th { position: sticky; top: 0; background: var(--bg); text-align: left; font-weight: 500; color: var(--muted); padding: 8px 12px; border-bottom: 1px solid var(--line); }
+td { padding: 9px 12px; border-bottom: 1px solid var(--line); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+th.name { width: 36%; } th.prog { width: 20%; } th.act { width: 150px; }
+td .sub { color: var(--muted); font-size: 11px; overflow: hidden; text-overflow: ellipsis; }
+.bar { height: 6px; background: var(--line); border-radius: 3px; overflow: hidden; }
+.bar > i { display: block; height: 100%; background: var(--blue); transition: width .4s; }
+tr.done .bar > i { background: var(--green); } tr.failed .bar > i { background: var(--red); } tr.paused .bar > i { background: var(--amber); }
+.pct { color: var(--muted); font-size: 11px; margin-top: 3px; }
+.status { font-size: 12px; }
+tr.failed .status { color: var(--red); } tr.done .status { color: var(--green); }
+td.act { text-align: right; }
+td.act button { padding: 3px 8px; font-size: 12px; }
+tr:hover td { background: color-mix(in srgb, var(--blue) 4%, transparent); }
+#empty { color: var(--muted); text-align: center; padding: 60px 0; }
+#error { position: fixed; bottom: 14px; left: 50%; transform: translateX(-50%); background: var(--red); color: #fff; padding: 8px 14px; border-radius: 6px; max-width: 80%; }
+dialog { border: 1px solid var(--line); border-radius: 10px; background: var(--panel); color: var(--text); width: 520px; padding: 20px; }
+dialog::backdrop { background: rgba(0,0,0,.35); }
+dialog h2 { margin: 0 0 14px; font-size: 16px; } dialog h3 { margin: 18px 0 6px; font-size: 13px; }
+dialog label { display: flex; flex-direction: column; gap: 4px; margin-bottom: 10px; color: var(--muted); }
+dialog label input { color: var(--text); }
+.hint { color: var(--muted); font-size: 12px; }
+code { display: block; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; font-size: 12px; word-break: break-all; user-select: all; }
+.row { display: flex; gap: 10px; align-items: center; margin-top: 10px; }
+.row.end { justify-content: flex-end; margin-top: 20px; } .row.end .hint { margin-right: auto; }

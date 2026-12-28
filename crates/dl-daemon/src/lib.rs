@@ -9,7 +9,7 @@
 use anyhow::{Context, Result};
 use dl_core::{CancelHandle, DlError, DownloadOptions, Job, Progress};
 
-use dl_ipc::{Endpoint, Envelope, NewTask, Request, Response, Status, TaskInfo};
+use dl_ipc::{Endpoint, Envelope, NewTask, Request, Response, Settings, Status, TaskInfo};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -117,8 +117,14 @@ pub struct Daemon {
 
 impl Daemon {
     /// Load the queue (unfinished tasks go back to Queued).
-    pub fn load(cfg: Config) -> Result<Self> {
+    pub fn load(mut cfg: Config) -> Result<Self> {
         std::fs::create_dir_all(&cfg.state_dir)?;
+        if let Some(s) = std::fs::read(cfg.state_dir.join("settings.json"))
+            .ok()
+            .and_then(|b| serde_json::from_slice::<Settings>(&b).ok())
+        {
+            apply(&mut cfg, &s);
+        }
         let saved: Saved = std::fs::read(cfg.state_dir.join("queue.json"))
             .ok()
             .and_then(|b| serde_json::from_slice(&b).ok())
@@ -230,6 +236,24 @@ impl Daemon {
                     .retain(|_, t| !matches!(t.rec.status, Status::Done | Status::Failed));
                 g.dirty = true;
                 Ok(Response::ok())
+            }
+            Request::Config { set } => {
+                if let Some(s) = set {
+                    let mut g = self.inner.lock().unwrap();
+                    apply(&mut g.cfg, &s);
+                    let path = g.cfg.state_dir.join("settings.json");
+                    let saved = settings_of(&g.cfg);
+                    drop(g);
+                    if let Ok(b) = serde_json::to_vec_pretty(&saved) {
+                        let _ = write_private(&path, &b);
+                    }
+                    self.schedule();
+                }
+                let s = settings_of(&self.inner.lock().unwrap().cfg);
+                Ok(Response {
+                    settings: Some(s),
+                    ..Response::ok()
+                })
             }
             Request::Shutdown => {
                 self.shutdown.notify_one();
@@ -582,6 +606,26 @@ impl Daemon {
                 tracing::warn!("saving queue: {e}");
             }
         }
+    }
+}
+
+fn apply(cfg: &mut Config, s: &Settings) {
+    if let Some(m) = s.max_active {
+        cfg.max_active = m.clamp(1, 16);
+    }
+    if let Some(c) = s.connections {
+        cfg.default_connections = c.clamp(1, 32);
+    }
+    if let Some(d) = s.default_dir.as_deref().filter(|d| !d.is_empty()) {
+        cfg.default_dir = PathBuf::from(d);
+    }
+}
+
+fn settings_of(cfg: &Config) -> Settings {
+    Settings {
+        max_active: Some(cfg.max_active),
+        default_dir: Some(cfg.default_dir.to_string_lossy().into_owned()),
+        connections: Some(cfg.default_connections),
     }
 }
 

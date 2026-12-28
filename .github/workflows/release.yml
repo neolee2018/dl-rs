@@ -54,7 +54,9 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.name }}
-          path: dl-rs-*.*
+          path: |
+            dl-rs-*.zip
+            dl-rs-*.tar.gz
 
   publish:
     needs: build
@@ -64,12 +66,13 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with: { merge-multiple: true }
-      - run: sha256sum dl-rs-* > SHA256SUMS.txt && cat SHA256SUMS.txt
+      - run: sha256sum dl-rs-*.zip dl-rs-*.tar.gz > SHA256SUMS.txt && cat SHA256SUMS.txt
       - uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ env.TAG }}
           name: dl-rs ${{ env.TAG }}
           prerelease: true
           files: |
-            dl-rs-*
+            dl-rs-*.zip
+            dl-rs-*.tar.gz
             SHA256SUMS.txt

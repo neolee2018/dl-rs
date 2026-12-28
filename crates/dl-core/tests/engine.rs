@@ -107,6 +107,7 @@ async fn file(State(srv): State<Srv>, Query(q): Query<Q>, headers: HeaderMap) ->
     let drop_after = q.drop;
     let bps = q.bps;
     let guard = Arc::new(guard);
+    let t0 = tokio::time::Instant::now();
     let s = stream::unfold((start, 0u64), move |(pos, sent)| {
         let _keep = &guard; // moved into the closure: released when the body is dropped
         async move {
@@ -120,7 +121,12 @@ async fn file(State(srv): State<Srv>, Query(q): Query<Q>, headers: HeaderMap) ->
             }
             let n = chunk.min(end - pos);
             if let Some(bps) = bps {
-                tokio::time::sleep(Duration::from_secs_f64(n as f64 / bps as f64)).await;
+                // pace against the response start so timer granularity
+                // (15.6 ms on Windows) does not accumulate
+                tokio::time::sleep_until(
+                    t0 + Duration::from_secs_f64((sent + n) as f64 / bps as f64),
+                )
+                .await;
             }
             let data: Vec<u8> = (pos..pos + n).map(byte_at).collect();
             Some((

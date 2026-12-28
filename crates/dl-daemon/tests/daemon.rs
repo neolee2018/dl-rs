@@ -39,13 +39,15 @@ async fn file(Query(q): Query<Q>, headers: HeaderMap) -> Response {
         None => (0, q.size),
     };
     let bps = q.bps;
+    let t0 = tokio::time::Instant::now();
     let s = futures_util::stream::unfold(start, move |pos| async move {
         if pos >= end {
             return None;
         }
         let n = (32 * 1024u64).min(end - pos);
         if let Some(bps) = bps {
-            tokio::time::sleep(Duration::from_secs_f64(n as f64 / bps as f64)).await;
+            let done = pos - start + n;
+            tokio::time::sleep_until(t0 + Duration::from_secs_f64(done as f64 / bps as f64)).await;
         }
         let data: Vec<u8> = (pos..pos + n).map(byte_at).collect();
         Some((Ok::<_, std::io::Error>(bytes::Bytes::from(data)), pos + n))

@@ -1,0 +1,1 @@
+{ "name": "dl-rs-extension", "private": true, "type": "module", "scripts": { "test": "node --test" } }

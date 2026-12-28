@@ -1,0 +1,75 @@
+name: release
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag to build and publish (e.g. v0.2.0)"
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-latest, target: x86_64-pc-windows-msvc, name: windows-x64, ext: .exe }
+          - { os: ubuntu-latest, target: x86_64-unknown-linux-gnu, name: linux-x64, ext: "" }
+          - { os: macos-latest, target: aarch64-apple-darwin, name: macos-arm64, ext: "" }
+    runs-on: ${{ matrix.os }}
+    env:
+      TAG: ${{ github.event.inputs.tag || github.ref_name }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.tag || github.ref }}
+      - uses: dtolnay/rust-toolchain@stable
+        with: { targets: "${{ matrix.target }}" }
+      - if: runner.os == 'Windows'
+        uses: ilammy/setup-nasm@v1
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release --target ${{ matrix.target }} -p dl-cli -p dl-nmhost
+      - name: package
+        shell: bash
+        run: |
+          d="dl-rs-${TAG}-${{ matrix.name }}"
+          mkdir -p "$d"
+          cp target/${{ matrix.target }}/release/dl${{ matrix.ext }} "$d/"
+          cp target/${{ matrix.target }}/release/dl-nmhost${{ matrix.ext }} "$d/"
+          cp -r extension "$d/extension"
+          rm -rf "$d/extension/test" "$d/extension/package.json"
+          cp README.md "$d/"
+          if [ "${{ runner.os }}" = "Windows" ]; then
+            cp packaging/install.bat packaging/uninstall.bat "$d/"
+            7z a "$d.zip" "$d" > /dev/null
+          else
+            cp packaging/install.sh "$d/"
+            chmod +x "$d/install.sh" "$d/dl" "$d/dl-nmhost"
+            tar czf "$d.tar.gz" "$d"
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.name }}
+          path: dl-rs-*.*
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    env:
+      TAG: ${{ github.event.inputs.tag || github.ref_name }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { merge-multiple: true }
+      - run: sha256sum dl-rs-* > SHA256SUMS.txt && cat SHA256SUMS.txt
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ env.TAG }}
+          name: dl-rs ${{ env.TAG }}
+          prerelease: true
+          files: |
+            dl-rs-*
+            SHA256SUMS.txt

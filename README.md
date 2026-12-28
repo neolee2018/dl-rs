@@ -2,7 +2,7 @@
 
 轻量多连接下载工具（Rust）。下载核心参考 IDM 的动态分段机制，去掉内核驱动和自研协议栈。
 
-当前进度：**M1 命令行版**。
+当前进度：**M1 命令行版 + 浏览器扩展**。
 
 ## 功能
 
@@ -18,6 +18,16 @@
 - 文件名：`Content-Disposition`（含 RFC 5987 `filename*`）→ URL → 默认名；过滤 Windows 非法字符和保留名；重名自动加 `(1)`
 - 全局限速、HTTP/SOCKS5 代理、自定义请求头、SHA-256 校验
 - Ctrl+C 暂停并保存进度，再次运行同一命令继续
+
+## 浏览器扩展（Chrome / Edge / Brave）
+
+- 接管浏览器下载：取消浏览器自己的下载，连同 Cookie、Referer、User-Agent 交给 `dl`（大于 1 MB 的文件）
+- 嗅探页面媒体：视频/音频文件、HLS（m3u8）、DASH（mpd）、YouTube googlevideo 流，图标角标显示数量，弹窗里一键下载
+- YouTube：按 itag 归并同一路流并去掉 `range`/`rn` 等每次变化的参数；播放器用 SABR（POST + UMP）协商的流会标出来，它不是可直接下载的文件地址
+- 右键菜单"Download with dl-rs"
+- 本地桥接程序 `dl-nmhost`（Native Messaging），扩展 ID 固定为 `cpjmbifobahnekhkmfejokhombhnljbp`
+
+安装（Windows）：解压 Release 包 → 运行 `install.bat` → 打开 `chrome://extensions` 或 `edge://extensions`，开启开发者模式 → "加载已解压的扩展程序"选包里的 `extension` 文件夹。
 
 ## 用法
 
@@ -53,6 +63,9 @@ crates/
     filename.rs   文件名解析与清洗
     ratelimit.rs  全局令牌桶
   dl-cli/    命令行（clap + indicatif）
+  dl-nmhost/ Native Messaging 桥接：收扩展消息、启动 dl、install/uninstall 注册
+extension/   MV3 扩展：background.js（接管+嗅探）、media.js（识别规则，可单测）、popup
+packaging/   安装脚本
 ```
 
 ## 测试覆盖
@@ -63,6 +76,6 @@ crates/
 
 ## 路线图
 
-- M2：守护进程 + 队列 + 浏览器扩展（Native Messaging）
+- M2：守护进程 + 下载队列（扩展已完成）
 - M3：HLS/DASH（清单解析 + 分片并发 + ffmpeg 合并）
 - M4：Tauri 图形界面、安装包

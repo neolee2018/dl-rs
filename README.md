@@ -2,80 +2,89 @@
 
 轻量多连接下载工具（Rust）。下载核心参考 IDM 的动态分段机制，去掉内核驱动和自研协议栈。
 
-当前进度：**M1 命令行版 + 浏览器扩展**。
+包含：下载引擎、后台队列、命令行、HLS/DASH 流媒体下载、浏览器扩展、Windows 图形界面和安装包。
+
+## 安装（Windows 10/11）
+
+1. 从 [Releases](https://github.com/neolee2018/dl-rs/releases) 下载 `dl-rs-<版本>-windows-x64-setup.exe` 并安装（装在当前用户下，不需要管理员权限）
+2. 安装程序会自动注册浏览器桥接
+3. 打开 dl-rs → 设置，复制扩展目录；在 `chrome://extensions` 或 `edge://extensions` 开启开发者模式 → "加载已解压的扩展程序" → 选该目录
+4. 下载 HLS/DASH 视频时需要 ffmpeg 合并（放到 dl-rs 安装目录或 PATH 里即可）；没有 ffmpeg 时保存为 `.ts` 或分开的音视频文件
+
+也可以用免安装版 `windows-x64-portable.zip`：解压后运行 `install.bat` 注册浏览器桥接，再运行 `dl-rs.exe`。
 
 ## 功能
 
+### 下载引擎
 - 多连接动态分段：空闲连接从剩余最多的区间中点切开，低于 `--min-split` 不再切
-- 连接自动"续流"：一段下完直接滚进相邻的空闲段，少发请求（很多服务器限制的是请求频率）
+- 连接续流：一段下完直接滚进相邻的空闲段，少发请求
 - 预分配文件 + 按偏移写盘，没有"合并分段"这一步
-- 断点续传：旁路 `.dlstate` 文件，`快照 → fsync 数据 → 原子替换状态文件`，崩溃也不会把未落盘数据记成已完成
-- `If-Range` + ETag/Last-Modified 校验，服务器文件变了自动从头下
-- 链接过期可换新地址续传（同一输出文件名 + 大小/ETag 一致即可）
-- 服务器限连接（429/503）时自动收缩到服务器能接受的连接数，之后每 30 秒试探加一条
-- 慢连接替换：低于平均速度 30% 持续约 10 秒就重连
-- 不支持 Range 的服务器自动降级为单连接
-- 文件名：`Content-Disposition`（含 RFC 5987 `filename*`）→ URL → 默认名；过滤 Windows 非法字符和保留名；重名自动加 `(1)`
-- 全局限速、HTTP/SOCKS5 代理、自定义请求头、SHA-256 校验
-- Ctrl+C 暂停并保存进度，再次运行同一命令继续
+- 断点续传：旁路 `.dlstate` 文件，`快照 → fsync 数据 → 原子替换`
+- `If-Range` + ETag/Last-Modified 校验；链接过期可换新地址续传
+- 服务器限连接（429/503）时自动收缩，之后试探增加
+- 慢连接替换、无 Range 自动降级单连接
+- 文件名解析（RFC 5987、中文、Windows 非法字符/保留名、重名加 `(1)`）
+- 限速、HTTP/SOCKS5 代理、自定义请求头、SHA-256 校验
 
-## 浏览器扩展（Chrome / Edge / Brave）
+### 流媒体（HLS / DASH）
+- HLS：主播放列表选最高分辨率，支持独立音轨、AES-128 解密、`EXT-X-BYTERANGE`、fMP4（`EXT-X-MAP`）
+- 直播 HLS：持续录制直到播放列表结束；停止录制即保存
+- DASH：静态 MPD，选最佳视频+音频，支持 SegmentTemplate（`$Number$`/`$Time$`/SegmentTimeline）、SegmentList、单文件
+- 分片并发下载、可断点续传；最后用 ffmpeg 无损封装成 mp4
+- 有 DRM 的流（SAMPLE-AES、Widevine/PlayReady）会直接拒绝，不做破解
 
-- 接管浏览器下载：取消浏览器自己的下载，连同 Cookie、Referer、User-Agent 交给 `dl`（大于 1 MB 的文件）
-- 嗅探页面媒体：视频/音频文件、HLS（m3u8）、DASH（mpd）、YouTube googlevideo 流，图标角标显示数量，弹窗里一键下载
-- YouTube：按 itag 归并同一路流并去掉 `range`/`rn` 等每次变化的参数；播放器用 SABR（POST + UMP）协商的流会标出来，它不是可直接下载的文件地址
-- 右键菜单"Download with dl-rs"
-- 本地桥接程序 `dl-nmhost`（Native Messaging），扩展 ID 固定为 `cpjmbifobahnekhkmfejokhombhnljbp`
+### 后台队列
+- `dl daemon` 常驻后台，任务存在 `queue.json`，重启后自动继续
+- 同时下载数、默认目录、连接数可配置（`settings.json`）
+- 客户端（命令行、扩展、图形界面）通过本机 127.0.0.1 + 随机令牌通信；Cookie 只走本地连接，不出现在命令行
 
-安装（Windows）：解压 Release 包 → 运行 `install.bat` → 打开 `chrome://extensions` 或 `edge://extensions`，开启开发者模式 → "加载已解压的扩展程序"选包里的 `extension` 文件夹。
+### 浏览器扩展（Chrome / Edge / Brave）
+- 接管浏览器下载（>1 MB），连同 Cookie、Referer、User-Agent 交给队列
+- 嗅探页面媒体：视频/音频文件、HLS、DASH、YouTube googlevideo 流；弹窗里一键下载、查看队列进度、暂停/继续
+- YouTube 的 SABR 流（播放器协商、无文件地址）会标出且不能下载
 
-## 用法
+### 图形界面
+- 队列列表：进度、速度、连接数、剩余时间；暂停/继续/移除/打开文件/在文件夹中显示
+- 粘贴链接添加，自动识别 m3u8/mpd
+- 设置：默认目录、同时任务数、连接数、注册浏览器桥接
+- 关闭窗口不影响下载（下载在后台进程里）
+
+## 命令行
 
 ```bash
-dl https://example.com/file.iso                 # 8 连接，存到当前目录
-dl -c 16 -d D:\Downloads <URL>                  # 16 连接，指定目录
-dl -o out.zip --limit 5M <URL>                  # 指定文件名并限速 5 MB/s
-dl -H "Cookie: a=b" --referer <页面> <URL>       # 带登录态
-dl --proxy socks5h://127.0.0.1:1080 <URL>
-dl --sha256 <hex> <URL>                          # 下完校验
-DL_LOG=dl_core=debug dl <URL>                    # 查看分段/重连日志
+dl <URL>                                   # 前台下载（自动识别 .m3u8/.mpd）
+dl -c 16 -d D:\Downloads <URL>
+dl --kind hls -o show.mp4 <URL>
+dl -H "Cookie: a=b" --referer <页面> <URL>
+
+dl add <URL>                               # 加入后台队列（自动启动守护进程）
+dl list [-w]                               # 查看队列（-w 每秒刷新）
+dl pause <ID> / dl resume <ID>
+dl remove <ID> [--delete]
+dl clear                                   # 清除已完成
+dl stop                                    # 停止守护进程（未完成的下次继续）
 ```
 
 ## 构建
 
 ```bash
-cargo build --release          # 产物：target/release/dl(.exe)，约 5 MB
-cargo test                     # 单元测试 + 模拟服务器集成测试
+cargo build --release              # dl、dl-nmhost
+cargo test --workspace             # 单元 + 集成测试（装了 ffmpeg 时包含真实媒体测试）
+cd gui && npx @tauri-apps/cli@2 build   # 图形界面 + 安装包（需先构建上面两个）
 ```
 
-Windows 需安装 Rust（MSVC 工具链）。TLS 用 rustls（aws-lc-rs），首次编译需要 CMake 和 C 编译器（VS Build Tools 已包含）。
+推送 `v*` 标签后 GitHub Actions 自动编译 Windows / Linux / macOS 并发布。
 
 ## 结构
 
 ```
 crates/
-  dl-core/   下载引擎
-    probe.rs      首次请求：大小、Range 支持、ETag，连接留作 0 号工作者
-    segments.rs   分段计划：claimed/written 双游标，切分、续流、释放
-    engine.rs     调度器、工作者、限连自适应、慢连接替换、持久化、收尾
-    state.rs      .dlstate 读写（原子替换）
-    fileio.rs     跨平台按偏移写（pwrite / seek_write）
-    filename.rs   文件名解析与清洗
-    ratelimit.rs  全局令牌桶
-  dl-cli/    命令行（clap + indicatif）
-  dl-nmhost/ Native Messaging 桥接：收扩展消息、启动 dl、install/uninstall 注册
-extension/   MV3 扩展：background.js（接管+嗅探）、media.js（识别规则，可单测）、popup
-packaging/   安装脚本
+  dl-core/    下载引擎；stream/ 下是 HLS、DASH、ffmpeg 封装
+  dl-ipc/     客户端与守护进程之间的本地协议
+  dl-daemon/  后台队列
+  dl-cli/     命令行 dl
+  dl-nmhost/  浏览器 Native Messaging 桥接
+gui/          Tauri 图形界面（ui/ 前端，src-tauri/ 后端与安装包配置）
+extension/    MV3 浏览器扩展
+packaging/    免安装版脚本
 ```
-
-## 测试覆盖
-
-模拟服务器可配置：不支持 Range、中途断连、随机 429、限并发连接数、ETag 变化、限速。集成测试覆盖：
-逐字节一致、SHA-256 校验、无 Range 降级、断连恢复、429 恢复、取消后续传（含换 URL）、文件变化重下、空文件、
-服务器文件名/重名、限速生效、限连时不卡死且请求数受控。
-
-## 路线图
-
-- M2：守护进程 + 下载队列（扩展已完成）
-- M3：HLS/DASH（清单解析 + 分片并发 + ffmpeg 合并）
-- M4：Tauri 图形界面、安装包

@@ -10,6 +10,7 @@ name = "dl-nmhost"
 path = "src/main.rs"
 
 [dependencies]
+dl-ipc = { path = "../dl-ipc" }
 serde.workspace = true
 serde_json.workspace = true
 anyhow.workspace = true

@@ -10,6 +10,8 @@ path = "src/main.rs"
 
 [dependencies]
 dl-core = { path = "../dl-core" }
+dl-ipc = { path = "../dl-ipc" }
+dl-daemon = { path = "../dl-daemon" }
 tokio.workspace = true
 anyhow.workspace = true
 tracing.workspace = true

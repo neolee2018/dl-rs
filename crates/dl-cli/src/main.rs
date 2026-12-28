@@ -1,16 +1,27 @@
 use anyhow::{bail, Context, Result};
-use clap::Parser;
+use clap::{Parser, Subcommand};
 use dl_core::{DlError, DownloadOptions, Downloader};
 use indicatif::{HumanBytes, ProgressBar, ProgressStyle};
 use std::path::PathBuf;
 use std::time::Duration;
 
 /// dl - a lightweight multi-connection downloader
+///
+/// `dl <URL>` downloads in the foreground. The subcommands talk to the
+/// background queue (`dl add` starts it when needed).
 #[derive(Parser, Debug)]
-#[command(version, about)]
+#[command(
+    version,
+    about,
+    args_conflicts_with_subcommands = true,
+    subcommand_negates_reqs = true
+)]
 struct Args {
+    #[command(subcommand)]
+    cmd: Option<Cmd>,
     /// URL to download
-    url: String,
+    #[arg(required = true)]
+    url: Option<String>,
     /// Output file (default: name from the server, in --dir)
     #[arg(short, long)]
     output: Option<PathBuf>,
@@ -55,6 +66,201 @@ struct Args {
     quiet: bool,
 }
 
+#[derive(Subcommand, Debug)]
+enum Cmd {
+    /// Run the background download queue (normally started automatically)
+    Daemon {
+        /// Downloads running at the same time
+        #[arg(long, default_value_t = 3)]
+        max: usize,
+        /// Default download directory (default: ~/Downloads)
+        #[arg(short, long)]
+        dir: Option<PathBuf>,
+        /// Connections per download
+        #[arg(short = 'c', long, default_value_t = 8)]
+        connections: usize,
+        /// Ignore HTTP(S)_PROXY and system proxy settings
+        #[arg(long)]
+        no_proxy: bool,
+    },
+    /// Add a URL to the background queue
+    Add {
+        url: String,
+        /// File name (default: from the server)
+        #[arg(short, long)]
+        output: Option<String>,
+        /// Target directory (default: the daemon's)
+        #[arg(short, long)]
+        dir: Option<PathBuf>,
+        #[arg(short = 'c', long)]
+        connections: Option<usize>,
+        #[arg(short = 'H', long = "header")]
+        headers: Vec<String>,
+        #[arg(long)]
+        referer: Option<String>,
+        #[arg(long)]
+        user_agent: Option<String>,
+    },
+    /// Show the queue
+    List {
+        /// Refresh every second until Ctrl+C
+        #[arg(short, long)]
+        watch: bool,
+    },
+    /// Pause a download
+    Pause { id: u64 },
+    /// Resume a paused or failed download
+    Resume { id: u64 },
+    /// Remove a download from the queue
+    Remove {
+        id: u64,
+        /// Also delete the file / partial file
+        #[arg(long)]
+        delete: bool,
+    },
+    /// Remove finished and failed entries
+    Clear,
+    /// Stop the daemon (running downloads resume next start)
+    Stop,
+}
+
+fn parse_headers(hs: &[String]) -> Result<Vec<(String, String)>> {
+    hs.iter()
+        .map(|h| {
+            let (k, v) = h
+                .split_once(':')
+                .with_context(|| format!("bad header (want 'Name: value'): {h}"))?;
+            Ok((k.trim().to_string(), v.trim().to_string()))
+        })
+        .collect()
+}
+
+fn queue_call(req: dl_ipc::Request) -> Result<dl_ipc::Response> {
+    let r = dl_ipc::call(&dl_ipc::state_dir(), &req)?;
+    if !r.ok {
+        bail!("{}", r.error.unwrap_or_default());
+    }
+    Ok(r)
+}
+
+fn print_list(tasks: &[dl_ipc::TaskInfo]) {
+    if tasks.is_empty() {
+        println!("queue is empty");
+        return;
+    }
+    println!(
+        "{:>4}  {:<8} {:>6}  {:>10}  {:>11}  FILE",
+        "ID", "STATUS", "DONE", "SIZE", "SPEED"
+    );
+    for t in tasks {
+        let pct = t
+            .total
+            .filter(|&x| x > 0)
+            .map(|x| format!("{:.0}%", t.downloaded as f64 * 100.0 / x as f64))
+            .unwrap_or_else(|| "-".into());
+        let size = t
+            .total
+            .map(|x| HumanBytes(x).to_string())
+            .unwrap_or_else(|| HumanBytes(t.downloaded).to_string());
+        let speed = if t.speed > 0 {
+            format!("{}/s", HumanBytes(t.speed))
+        } else {
+            String::new()
+        };
+        let name = t
+            .file
+            .as_deref()
+            .map(|f| {
+                std::path::Path::new(f)
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default()
+            })
+            .unwrap_or_else(|| t.url.clone());
+        let status = format!("{:?}", t.status).to_lowercase();
+        println!(
+            "{:>4}  {:<8} {:>6}  {:>10}  {:>11}  {}",
+            t.id, status, pct, size, speed, name
+        );
+        if let Some(e) = &t.error {
+            println!("      error: {e}");
+        }
+    }
+}
+
+async fn run_cmd(cmd: Cmd) -> Result<()> {
+    use dl_ipc::Request;
+    match cmd {
+        Cmd::Daemon {
+            max,
+            dir,
+            connections,
+            no_proxy,
+        } => {
+            let mut cfg = dl_daemon::Config::new(dl_ipc::state_dir());
+            cfg.max_active = max.max(1);
+            cfg.default_connections = connections.clamp(1, 32);
+            cfg.system_proxy = !no_proxy;
+            if let Some(d) = dir {
+                cfg.default_dir = d;
+            }
+            dl_daemon::run(cfg).await
+        }
+        Cmd::Add {
+            url,
+            output,
+            dir,
+            connections,
+            headers,
+            referer,
+            user_agent,
+        } => {
+            let mut hs = parse_headers(&headers)?;
+            if let Some(r) = referer {
+                hs.push(("Referer".into(), r));
+            }
+            let dir = dir
+                .map(|d| std::path::absolute(d).map(|p| p.to_string_lossy().into_owned()))
+                .transpose()?;
+            let task = dl_ipc::NewTask {
+                url,
+                headers: hs,
+                user_agent,
+                dir,
+                filename: output,
+                connections,
+                kind: None,
+            };
+            let exe = std::env::current_exe()?;
+            let state = dl_ipc::state_dir();
+            tokio::task::spawn_blocking(move || dl_ipc::ensure_daemon(&exe, &state)).await??;
+            let r = queue_call(Request::Add { task })?;
+            println!("queued as #{}", r.id.unwrap_or_default());
+            Ok(())
+        }
+        Cmd::List { watch } => loop {
+            let r = queue_call(Request::List)?;
+            if watch {
+                print!("\x1b[2J\x1b[H");
+            }
+            print_list(r.tasks.as_deref().unwrap_or_default());
+            if !watch {
+                return Ok(());
+            }
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        },
+        Cmd::Pause { id } => queue_call(Request::Pause { id }).map(|_| ()),
+        Cmd::Resume { id } => queue_call(Request::Resume { id }).map(|_| ()),
+        Cmd::Remove { id, delete } => queue_call(Request::Remove {
+            id,
+            delete_file: delete,
+        })
+        .map(|_| ()),
+        Cmd::Clear => queue_call(Request::Clear).map(|_| ()),
+        Cmd::Stop => queue_call(Request::Shutdown).map(|_| println!("daemon stopping")),
+    }
+}
+
 fn parse_size(s: &str) -> std::result::Result<u64, String> {
     let s = s.trim();
     let (num, mult) = match s.chars().last().map(|c| c.to_ascii_uppercase()) {
@@ -74,14 +280,25 @@ fn parse_size(s: &str) -> std::result::Result<u64, String> {
 async fn main() -> Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_env("DL_LOG").unwrap_or_else(|_| "warn".into()),
+            tracing_subscriber::EnvFilter::try_from_env("DL_LOG").unwrap_or_else(|_| {
+                if std::env::args().nth(1).as_deref() == Some("daemon") {
+                    "info".into()
+                } else {
+                    "warn".into()
+                }
+            }),
         )
         .with_writer(std::io::stderr)
+        .with_ansi(std::io::IsTerminal::is_terminal(&std::io::stderr()))
         .with_timer(tracing_subscriber::fmt::time::uptime())
         .init();
     let a = Args::parse();
+    if let Some(cmd) = a.cmd {
+        return run_cmd(cmd).await;
+    }
+    let url = a.url.expect("clap enforces the URL");
 
-    let mut opts = DownloadOptions::new(&a.url);
+    let mut opts = DownloadOptions::new(&url);
     opts.output = a.output;
     opts.dir = a.dir;
     opts.connections = a.connections.clamp(1, 32);
@@ -95,13 +312,7 @@ async fn main() -> Result<()> {
     if let Some(ua) = a.user_agent {
         opts.user_agent = ua;
     }
-    for h in &a.headers {
-        let Some((k, v)) = h.split_once(':') else {
-            bail!("bad header (want 'Name: value'): {h}")
-        };
-        opts.headers
-            .push((k.trim().to_string(), v.trim().to_string()));
-    }
+    opts.headers = parse_headers(&a.headers)?;
     if let Some(r) = a.referer {
         opts.headers.push(("Referer".into(), r));
     }

@@ -35,6 +35,10 @@ pub struct DownloadOptions {
     pub slow_ratio: f64,
     /// First retry delay; doubles per consecutive failure, capped at 60 s.
     pub retry_base: Duration,
+    /// When the server-chosen name has an unfinished `.dlstate` next to it,
+    /// resume that download. A queue that tracks its own files turns this
+    /// off so two different downloads never share one name.
+    pub resume_existing: bool,
 }
 
 impl DownloadOptions {
@@ -57,6 +61,7 @@ impl DownloadOptions {
             save_interval: Duration::from_secs(2),
             slow_ratio: 0.3,
             retry_base: Duration::from_secs(1),
+            resume_existing: true,
         }
     }
 }

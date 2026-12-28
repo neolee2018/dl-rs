@@ -199,7 +199,7 @@ impl Downloader {
 
         // an unfinished download of the same name wins: resume it
         let (part, state) = side_paths(&candidate);
-        if state.exists() || explicit.is_some() {
+        if (state.exists() && self.opts.resume_existing) || explicit.is_some() {
             return Ok(Target {
                 final_path: candidate,
                 part,

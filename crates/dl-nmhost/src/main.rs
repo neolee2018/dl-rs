@@ -11,6 +11,7 @@ use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
+#[cfg(windows)]
 use std::process::Command;
 
 pub const HOST_NAME: &str = "com.neolee.dl";
@@ -23,6 +24,19 @@ pub const FIREFOX_ID: &str = "dl-rs@neolee2018.github.io";
 enum Request {
     Ping,
     Download(DownloadReq),
+    List,
+    Pause {
+        id: u64,
+    },
+    Resume {
+        id: u64,
+    },
+    Remove {
+        id: u64,
+        #[serde(default)]
+        delete: bool,
+    },
+    Clear,
 }
 
 #[derive(Deserialize, Debug)]
@@ -39,16 +53,35 @@ struct DownloadReq {
     #[serde(default)]
     dir: Option<String>,
     #[serde(default)]
-    connections: Option<u32>,
+    connections: Option<usize>,
+    /// "file", "hls" or "dash"
+    #[serde(default)]
+    kind: Option<String>,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Default)]
 struct Reply {
     ok: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     version: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     error: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    id: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tasks: Option<Vec<dl_ipc::TaskInfo>>,
+}
+
+impl From<dl_ipc::Response> for Reply {
+    fn from(r: dl_ipc::Response) -> Self {
+        Reply {
+            ok: r.ok,
+            error: r.error,
+            id: r.id,
+            tasks: r.tasks,
+            ..Default::default()
+        }
+    }
 }
 
 fn main() {
@@ -98,27 +131,15 @@ fn serve() -> Result<()> {
     let mut stdout = io::stdout().lock();
     while let Some(msg) = read_msg(&mut stdin)? {
         let reply = match serde_json::from_slice::<Request>(&msg) {
-            Ok(Request::Ping) => Reply {
-                ok: true,
-                version: Some(env!("CARGO_PKG_VERSION")),
-                error: None,
-            },
-            Ok(Request::Download(req)) => match launch(&req) {
-                Ok(()) => Reply {
-                    ok: true,
-                    version: None,
-                    error: None,
-                },
-                Err(e) => Reply {
-                    ok: false,
-                    version: None,
-                    error: Some(format!("{e:#}")),
-                },
-            },
+            Ok(req) => handle(req).unwrap_or_else(|e| Reply {
+                ok: false,
+                error: Some(format!("{e:#}")),
+                ..Default::default()
+            }),
             Err(e) => Reply {
                 ok: false,
-                version: None,
                 error: Some(format!("bad request: {e}")),
+                ..Default::default()
             },
         };
         write_msg(&mut stdout, &reply)?;
@@ -126,7 +147,42 @@ fn serve() -> Result<()> {
     Ok(())
 }
 
-// ---------------------------------------------------------------- launching dl
+fn handle(req: Request) -> Result<Reply> {
+    use dl_ipc::Request as Q;
+    let dir = dl_ipc::state_dir();
+    let forward = |q: Q| -> Result<Reply> { Ok(dl_ipc::call(&dir, &q)?.into()) };
+    match req {
+        Request::Ping => Ok(Reply {
+            ok: true,
+            version: Some(env!("CARGO_PKG_VERSION")),
+            ..Default::default()
+        }),
+        Request::Download(d) => {
+            let task = new_task(&d)?;
+            dl_ipc::ensure_daemon(&dl_path()?, &dir)?;
+            forward(Q::Add { task })
+        }
+        Request::List => {
+            if !dl_ipc::ping(&dir) {
+                return Ok(Reply {
+                    ok: true,
+                    tasks: Some(vec![]),
+                    ..Default::default()
+                });
+            }
+            forward(Q::List)
+        }
+        Request::Pause { id } => forward(Q::Pause { id }),
+        Request::Resume { id } => forward(Q::Resume { id }),
+        Request::Remove { id, delete } => forward(Q::Remove {
+            id,
+            delete_file: delete,
+        }),
+        Request::Clear => forward(Q::Clear),
+    }
+}
+
+// ---------------------------------------------------------------- tasks
 
 fn exe_dir() -> Result<PathBuf> {
     Ok(std::env::current_exe()?
@@ -144,84 +200,39 @@ fn dl_path() -> Result<PathBuf> {
     Ok(p)
 }
 
-fn default_dir() -> PathBuf {
-    let home =
-        std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(PathBuf::from);
-    home.map(|h| h.join("Downloads"))
-        .unwrap_or_else(|| PathBuf::from("."))
-}
-
-/// Build the argument list for `dl`. Kept separate for testing.
-fn dl_args(req: &DownloadReq) -> Result<Vec<String>> {
+/// Turn the extension's message into a queue entry. Cookies travel in the
+/// task (over the local socket), never on a command line.
+fn new_task(req: &DownloadReq) -> Result<dl_ipc::NewTask> {
     if !(req.url.starts_with("http://") || req.url.starts_with("https://")) {
         bail!("only http(s) URLs are supported");
     }
-    let dir = req
-        .dir
-        .clone()
-        .map(PathBuf::from)
-        .unwrap_or_else(default_dir);
-    let mut a = vec!["-d".into(), dir.to_string_lossy().into_owned()];
-    if let Some(f) = req.filename.as_deref().filter(|f| !f.is_empty()) {
-        // only a bare name; never let the page choose a path
-        let name = Path::new(f)
-            .file_name()
-            .context("bad filename")?
-            .to_string_lossy()
-            .into_owned();
-        a.push("-o".into());
-        a.push(dir.join(name).to_string_lossy().into_owned());
-    }
-    if let Some(c) = req.connections {
-        a.push("-c".into());
-        a.push(c.clamp(1, 32).to_string());
-    }
+    let mut headers = vec![];
     if let Some(r) = req.referrer.as_deref().filter(|r| !r.is_empty()) {
-        a.push("--referer".into());
-        a.push(r.into());
-    }
-    if let Some(ua) = req.user_agent.as_deref().filter(|u| !u.is_empty()) {
-        a.push("--user-agent".into());
-        a.push(ua.into());
+        headers.push(("Referer".to_string(), r.to_string()));
     }
     if let Some(c) = req.cookies.as_deref().filter(|c| !c.is_empty()) {
-        a.push("-H".into());
-        a.push(format!("Cookie: {c}"));
+        headers.push(("Cookie".to_string(), c.to_string()));
     }
-    a.push("--".into());
-    a.push(req.url.clone());
-    Ok(a)
-}
-
-fn launch(req: &DownloadReq) -> Result<()> {
-    let dl = dl_path()?;
-    let args = dl_args(req)?;
-    let mut cmd;
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NEW_CONSOLE: u32 = 0x0000_0010;
-        cmd = Command::new(&dl);
-        cmd.args(&args).creation_flags(CREATE_NEW_CONSOLE);
-    }
-    #[cfg(not(windows))]
-    {
-        // no terminal to show on Linux/macOS: log next to the download
-        let log = std::env::temp_dir().join("dl-nmhost.log");
-        let f = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(log)?;
-        cmd = Command::new(&dl);
-        cmd.arg("--quiet")
-            .args(&args)
-            .stdout(f.try_clone()?)
-            .stderr(f);
-    }
-    cmd.stdin(std::process::Stdio::null());
-    cmd.spawn()
-        .with_context(|| format!("starting {}", dl.display()))?;
-    Ok(())
+    // only a bare name; never let the page choose a path
+    let filename = match req.filename.as_deref().filter(|f| !f.is_empty()) {
+        Some(f) => Some(
+            Path::new(f)
+                .file_name()
+                .context("bad filename")?
+                .to_string_lossy()
+                .into_owned(),
+        ),
+        None => None,
+    };
+    Ok(dl_ipc::NewTask {
+        url: req.url.clone(),
+        headers,
+        user_agent: req.user_agent.clone().filter(|u| !u.is_empty()),
+        dir: req.dir.clone(),
+        filename,
+        connections: req.connections.map(|c| c.clamp(1, 32)),
+        kind: req.kind.clone(),
+    })
 }
 
 // ---------------------------------------------------------------- install
@@ -360,29 +371,26 @@ mod tests {
     }
 
     #[test]
-    fn args_are_safe() {
+    fn task_is_safe() {
         let req: DownloadReq = serde_json::from_value(serde_json::json!({
             "url": "https://x.com/a.zip",
             "filename": "../../evil/a.zip",
-            "dir": "/tmp/d",
             "cookies": "a=b",
+            "referrer": "https://x.com/page",
             "connections": 99
         }))
         .unwrap();
-        let a = dl_args(&req).unwrap();
-        let want = Path::new("/tmp/d")
-            .join("a.zip")
-            .to_string_lossy()
-            .into_owned();
-        assert!(a.contains(&want), "{a:?}");
-        assert!(a.contains(&"32".to_string()));
-        assert!(a.contains(&"Cookie: a=b".to_string()));
-        assert_eq!(a.last().unwrap(), "https://x.com/a.zip");
-        assert_eq!(a[a.len() - 2], "--");
+        let t = new_task(&req).unwrap();
+        assert_eq!(t.filename.as_deref(), Some("a.zip"));
+        assert_eq!(t.connections, Some(32));
+        assert!(t.headers.contains(&("Cookie".into(), "a=b".into())));
+        assert!(t
+            .headers
+            .contains(&("Referer".into(), "https://x.com/page".into())));
 
         let bad: DownloadReq =
             serde_json::from_value(serde_json::json!({"url": "file:///etc/passwd"})).unwrap();
-        assert!(dl_args(&bad).is_err());
+        assert!(new_task(&bad).is_err());
     }
 
     #[test]

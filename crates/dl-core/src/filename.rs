@@ -96,9 +96,19 @@ pub fn sanitize(name: &str) -> String {
     s
 }
 
-/// `file.zip` -> `file (1).zip` -> `file (2).zip` ... until free.
+fn taken(p: &Path) -> bool {
+    let side = |ext: &str| {
+        let mut s = p.as_os_str().to_owned();
+        s.push(ext);
+        PathBuf::from(s)
+    };
+    p.exists() || side(".dlpart").exists() || side(".dlstate").exists()
+}
+
+/// `file.zip` -> `file (1).zip` -> `file (2).zip` ... until neither the
+/// file nor an unfinished download of that name exists.
 pub fn unique_path(path: &Path) -> PathBuf {
-    if !path.exists() {
+    if !taken(path) {
         return path.to_path_buf();
     }
     let parent = path.parent().unwrap_or(Path::new(""));
@@ -112,7 +122,7 @@ pub fn unique_path(path: &Path) -> PathBuf {
         .unwrap_or_default();
     for i in 1.. {
         let p = parent.join(format!("{stem} ({i}){ext}"));
-        if !p.exists() {
+        if !taken(&p) {
             return p;
         }
     }

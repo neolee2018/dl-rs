@@ -38,11 +38,12 @@ async function cookieHeader(url) {
   }
 }
 
-export async function sendToDl({ url, referrer, filename }) {
+export async function sendToDl({ url, referrer, filename, kind }) {
   const s = await settings();
   return native({
     action: "download",
     url,
+    kind: kind || "file",
     referrer: referrer || "",
     filename: filename || "",
     cookies: await cookieHeader(url),
@@ -144,6 +145,9 @@ chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
       reply(await sendToDl(msg));
     } else if (msg.type === "ping") {
       reply(await native({ action: "ping" }));
+    } else if (msg.type === "queue") {
+      // list / pause / resume / remove / clear on the daemon
+      reply(await native({ action: msg.action, id: msg.id, delete: msg.delete }));
     } else if (msg.type === "settings") {
       if (msg.set) await chrome.storage.local.set(msg.set);
       reply(await settings());

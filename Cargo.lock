@@ -358,11 +358,13 @@ dependencies = [
 
 [[package]]
 name = "dl-cli"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "clap",
  "dl-core",
+ "dl-daemon",
+ "dl-ipc",
  "indicatif",
  "tokio",
  "tracing",
@@ -371,7 +373,7 @@ dependencies = [
 
 [[package]]
 name = "dl-core"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -391,10 +393,36 @@ dependencies = [
 ]
 
 [[package]]
-name = "dl-nmhost"
-version = "0.2.0"
+name = "dl-daemon"
+version = "0.3.0"
 dependencies = [
  "anyhow",
+ "axum",
+ "bytes",
+ "dl-core",
+ "dl-ipc",
+ "futures-util",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "dl-ipc"
+version = "0.3.0"
+dependencies = [
+ "anyhow",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "dl-nmhost"
+version = "0.3.0"
+dependencies = [
+ "anyhow",
+ "dl-ipc",
  "serde",
  "serde_json",
 ]

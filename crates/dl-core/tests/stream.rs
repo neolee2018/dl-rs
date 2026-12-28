@@ -268,14 +268,19 @@ async fn dash_video_and_audio_without_ffmpeg() {
 async fn hls_cancel_then_resume_skips_finished_segments() {
     let (base, srv) = server().await;
     let d = tmp();
-    srv.delay_ms.store(150, Ordering::SeqCst);
+    srv.delay_ms.store(400, Ordering::SeqCst);
     let mut o = opts(format!("{base}/hls/hi/index.m3u8"), &d.0);
     o.connections = 2;
     o.output = Some(d.0.join("movie.mp4"));
     let dl = StreamDownloader::new(o.clone(), None).unwrap();
     let cancel = dl.cancel_handle();
+    let counter = srv.seg_requests.clone();
     tokio::spawn(async move {
-        tokio::time::sleep(Duration::from_millis(500)).await;
+        // cancel once the first segments are in flight
+        while counter.load(Ordering::SeqCst) < 3 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
         cancel.cancel();
     });
     assert!(matches!(dl.run().await, Err(DlError::Cancelled)));

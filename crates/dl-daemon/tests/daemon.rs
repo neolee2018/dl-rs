@@ -441,8 +441,13 @@ async fn very_long_filename_from_extension_is_shortened() {
         check(&p, 150_000);
         let n = p.file_name().unwrap().to_string_lossy().into_owned();
         assert!(n.ends_with(".mp4"), "{n}");
-        assert!(n.len() <= 255 - ".dlstate.tmp".len(), "{} bytes", n.len());
-        assert!(n.encode_utf16().count() <= 255 - ".dlstate.tmp".len());
+        // the cap is in the file system's own unit: UTF-16 units on
+        // Windows, bytes elsewhere
+        if cfg!(windows) {
+            assert!(n.encode_utf16().count() <= 255 - ".dlstate.tmp".len());
+        } else {
+            assert!(n.len() <= 255 - ".dlstate.tmp".len(), "{} bytes", n.len());
+        }
         assert!(!n.contains('\t'));
         assert!(n.starts_with("【4K】超絶かわいい新人——初めての撮影会！[限定] Vol.2 😀"));
         names.push(n);

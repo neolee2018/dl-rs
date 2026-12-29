@@ -1,5 +1,5 @@
 import { humanSize, extOf, hlsEstimate, dashEstimate, clock } from "./media.js";
-import { baseName, shortName, statusLine, percent, versionInfo, actionError, showAllLabel } from "./ui.js";
+import { baseName, shortName, statusLine, percent, versionInfo, actionError, showAllLabel, titleFileName } from "./ui.js";
 
 const $ = (id) => document.getElementById(id);
 const send = (msg) => chrome.runtime.sendMessage(msg);
@@ -8,8 +8,9 @@ const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
 
 // extension version from the manifest, host (and daemon) version from the
 // native host itself, so a stale install shows up instead of hiding
-send({ type: "ping" }).then((r) => {
-  const v = versionInfo(chrome.runtime.getManifest().version, r);
+const platform = chrome.runtime.getPlatformInfo().then((p) => p.os).catch(() => "win");
+send({ type: "ping" }).then(async (r) => {
+  const v = versionInfo(chrome.runtime.getManifest().version, r, await platform);
   $("host").textContent = v.text;
   $("host").title = v.title;
   $("host").className = v.warn ? "bad" : "ok";
@@ -62,10 +63,11 @@ for (const it of items) {
   btn.onclick = async () => {
     btn.disabled = true;
     const ext = (it.mime || "").includes("audio") ? "m4a" : (it.mime || "").includes("webm") ? "webm" : "mp4";
-    const name = it.kind === "YouTube" || it.kind === "Video" || it.kind === "Audio" ? `${(tab.title || "video").replace(/[\\/:*?"<>|]/g, "_")}.${ext}` : "";
+    // page titles can run to hundreds of characters; keep names short
+    // and free of characters Windows refuses (the daemon checks again)
+    const name = it.kind === "YouTube" || it.kind === "Video" || it.kind === "Audio" ? titleFileName(tab.title, ext) : "";
     const kind = it.kind === "HLS" ? "hls" : it.kind === "DASH" ? "dash" : "file";
-    const base = (tab.title || "video").replace(/[\\/:*?"<>|]/g, "_");
-    const r = await send({ type: "download", url: it.url, referrer: tab.url, filename: kind === "file" ? name : `${base}.mp4`, kind, headers: it.headers });
+    const r = await send({ type: "download", url: it.url, referrer: tab.url, filename: kind === "file" ? name : titleFileName(tab.title, "mp4"), kind, headers: it.headers });
     btn.textContent = r.ok ? "Sent" : "Failed";
     if (!r.ok) btn.title = r.error || "";
   };

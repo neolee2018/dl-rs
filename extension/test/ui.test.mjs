@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { shortName, statusLine, speedStats, speedText, versionInfo, actionError, baseName, percent, showAllLabel } from "../ui.js";
+import { shortName, statusLine, speedStats, speedText, versionInfo, actionError, baseName, percent, showAllLabel, titleFileName, fixCommands, TITLE_MAX } from "../ui.js";
 
 const LONG = "FC2-PPV-5029783 — Sakura-chan goes to the seaside for the very first time, part 2 of 3 (uncensored) [1080p].mp4";
 
@@ -103,4 +103,34 @@ test("manifest version matches the Rust workspace version", () => {
   const cargo = readFileSync(new URL("../../Cargo.toml", import.meta.url), "utf8");
   const ws = /\[workspace\.package\][^[]*?version\s*=\s*"([^"]+)"/.exec(cargo)[1];
   assert.equal(manifest.version, ws);
+});
+
+test("a stale host gets the exact fix commands", () => {
+  const old = versionInfo("0.6.2", { ok: true, version: "0.5.1", path: "D:\\old\\dl-nmhost.exe" }, "win");
+  assert.equal(old.warn, true);
+  assert.match(old.title, /native host v0\.5\.1 \(D:\\old\\dl-nmhost\.exe\)/);
+  assert.ok(old.title.includes('"%LOCALAPPDATA%\\dl-rs\\dl.exe" stop'));
+  assert.ok(old.title.includes('"%LOCALAPPDATA%\\dl-rs\\dl-nmhost.exe" install'));
+  assert.match(old.title, /reload the extension/);
+  const mac = versionInfo("0.6.2", { ok: true, version: "0.6.1" }, "mac");
+  assert.ok(mac.title.includes("dl-nmhost\" install"));
+  assert.ok(!mac.title.includes("LOCALAPPDATA"));
+  const none = versionInfo("0.6.2", { ok: false, error: "Specified native messaging host not found." }, "win");
+  assert.match(none.title, /not found[\s\S]*dl-nmhost\.exe" install/);
+  assert.deepEqual(fixCommands(true, "C:\\dl"), ['"C:\\dl\\dl.exe" stop', '"C:\\dl\\dl-nmhost.exe" install']);
+});
+
+test("page titles become short, safe file names", () => {
+  const title = "【4K60fps】超絶かわいい新人アイドル——初めての撮影会！[限定公開] Vol.2 ".repeat(8) + "...";
+  const n = titleFileName(title, "mp4");
+  assert.ok(n.endsWith(".mp4"));
+  assert.ok(n.length - 4 <= TITLE_MAX, String(n.length));
+  assert.ok(!/[. ]\.mp4$/.test(n));
+  assert.ok(n.startsWith("【4K60fps】超絶かわいい新人アイドル——初めての撮影会！[限定公開] Vol.2"));
+  assert.equal(titleFileName("a\tb\u0000c / d: e?", "mp4"), "a b c _ d_ e_.mp4");
+  assert.equal(titleFileName("", "mp4"), "video.mp4");
+  assert.equal(titleFileName(" ... ", "m4a"), "video.m4a");
+  // emoji (surrogate pairs) are never cut in half
+  const e = titleFileName("😀".repeat(100), "webm", 11);
+  assert.equal(e, "😀".repeat(5) + ".webm");
 });

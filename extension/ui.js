@@ -62,26 +62,73 @@ export function percent(t) {
   return t.total ? Math.min(100, (t.downloaded * 100) / t.total) : 0;
 }
 
+/** Default folder of the Windows installer (per-user NSIS install). */
+export const WIN_INSTALL_DIR = "%LOCALAPPDATA%\\dl-rs";
+
+/**
+ * The commands that point the browser at the current native host again.
+ * `win` picks Windows (cmd) or POSIX shell syntax.
+ */
+export function fixCommands(win, dir = win ? WIN_INSTALL_DIR : "<dl-rs folder>") {
+  return win
+    ? [`"${dir}\\dl.exe" stop`, `"${dir}\\dl-nmhost.exe" install`]
+    : [`"${dir}/dl" stop`, `"${dir}/dl-nmhost" install`];
+}
+
 /**
  * What the header shows about versions. `ext` is the extension's manifest
- * version, `ping` the native host's reply ({ ok, version, daemon }).
+ * version, `ping` the native host's reply ({ ok, version, daemon, path }),
+ * `os` the platform ("win", "mac", "linux"; chrome.runtime.getPlatformInfo).
  * Returns { text, warn, title }.
  */
-export function versionInfo(ext, ping) {
+export function versionInfo(ext, ping, os = "win") {
   const e = `ext v${ext}`;
+  const win = os === "win";
+  const fix = () =>
+    [
+      win ? "To fix, open a Command Prompt and run (installed copy; for a portable copy use its folder instead):" : "To fix, run from the folder of the new version:",
+      ...fixCommands(win).map((c) => "  " + c),
+      "then reload the extension at chrome://extensions (or edge://extensions).",
+    ].join("\n");
   if (!ping || !ping.ok) {
-    return { text: `${e} · host not installed`, warn: true, title: (ping && ping.error) || "native host not found" };
+    return { text: `${e} · host not installed`, warn: true, title: [(ping && ping.error) || "native host not found", fix()].join("\n") };
   }
   const host = ping.version || "?";
   const notes = [];
   if (host !== ext) {
-    notes.push(`The native host is v${host} but the extension is v${ext}. Run the v${ext} installer (or install.bat from the same folder as this extension) so both match.`);
+    const where = ping.path ? ` (${ping.path})` : "";
+    notes.push(`The browser starts native host v${host}${where}, but the extension is v${ext}: its registration still points at an older copy.`);
   }
   if (ping.daemon && ping.daemon !== host) {
-    notes.push(`An older dl daemon (v${ping.daemon}) is still running. Run "dl stop" (or quit it in the tray); it restarts with the new version on the next download.`);
+    notes.push(`An older dl daemon (v${ping.daemon}) is still running; "dl stop" ends it and the next download starts the new one.`);
   }
   const text = `${e} · host v${host}${ping.daemon && ping.daemon !== host ? ` · daemon v${ping.daemon}` : ""}`;
+  if (notes.length) notes.push(fix());
   return { text: notes.length ? `⚠ ${text}` : text, warn: notes.length > 0, title: notes.join("\n") || "extension, native host and daemon versions match" };
+}
+
+/** Longest file name stem the popup sends, in UTF-16 units (the daemon caps names again). */
+export const TITLE_MAX = 120;
+
+/**
+ * A file name from a page title: no control characters or characters
+ * Windows refuses, whitespace collapsed, at most `max` UTF-16 units (never
+ * splitting an emoji), no trailing dots or spaces, then `.ext`.
+ */
+export function titleFileName(title, ext, max = TITLE_MAX) {
+  let s = String(title || "")
+    .replace(/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g, " ")
+    .replace(/[\\/:*?"<>|]/g, "_")
+    .replace(/\s+/g, " ")
+    .trim();
+  let out = "";
+  for (const ch of s) {
+    if (out.length + ch.length > max) break;
+    out += ch;
+  }
+  out = out.replace(/[. ]+$/, "").trim();
+  if (!out || /^\.+$/.test(out)) out = "video";
+  return ext ? `${out}.${ext}` : out;
 }
 
 /** Explain a failed queue action in plain words. */

@@ -203,9 +203,12 @@ impl Downloader {
                 .or_else(|| filename::from_url(&p.final_url))
                 .or_else(|| orig.as_ref().and_then(filename::from_url))
                 .unwrap_or_else(|| "download.bin".into());
+            let name = filename::fit_to_dir(&self.opts.dir, &name);
             self.opts.dir.join(name)
         });
 
+        // say "file name too long" instead of Windows' bare os error 123
+        filename::check_path(&candidate).map_err(|e| DlError::Other(anyhow::anyhow!(e)))?;
         // an unfinished download of the same name wins: resume it
         let (part, state) = side_paths(&candidate);
         if (state.exists() && self.opts.resume_existing) || explicit.is_some() {

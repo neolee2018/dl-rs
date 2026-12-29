@@ -66,6 +66,32 @@ fn with_suffix(out: &Path, suffix: &str, ext: &str) -> PathBuf {
     out.with_file_name(format!("{stem}{suffix}.{ext}"))
 }
 
+/// Join runs that each start with their own init segment (ffmpeg concat).
+pub fn concat(files: &[PathBuf], out: &Path, ffmpeg: Option<&Path>) -> Result<()> {
+    let Some(ff) = ffmpeg else {
+        bail!("this stream switches init segments part-way (ads or periods); ffmpeg is needed to join it");
+    };
+    let list = out.with_extension("concat.txt");
+    let body: String = files
+        .iter()
+        .map(|f| format!("file '{}'\n", f.to_string_lossy().replace('\'', "'\\''")))
+        .collect();
+    std::fs::write(&list, body)?;
+    let args: Vec<std::ffi::OsString> = vec![
+        "-f".into(),
+        "concat".into(),
+        "-safe".into(),
+        "0".into(),
+        "-i".into(),
+        list.clone().into(),
+        "-c".into(),
+        "copy".into(),
+        out.into(),
+    ];
+    let refs: Vec<&std::ffi::OsStr> = args.iter().map(|a| a.as_os_str()).collect();
+    run_ffmpeg(ff, &refs)
+}
+
 /// Produce the final file(s). Returns the main output path.
 /// `out` is the requested path (usually `.mp4`).
 pub fn finish(parts: &[Part], out: &Path, ffmpeg: Option<&Path>) -> Result<PathBuf> {

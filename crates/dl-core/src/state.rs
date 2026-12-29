@@ -16,7 +16,14 @@ pub struct SavedState {
     pub last_modified: Option<String>,
     /// `[start, end, written]`, end exclusive, written is an absolute offset.
     pub segments: Vec<[u64; 3]>,
+    /// SHA-256 of the first `HEAD_SAMPLE` bytes, kept when the server sends
+    /// neither ETag nor Last-Modified so a resume can still tell whether
+    /// the remote file changed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub head_sha: Option<String>,
 }
+
+pub const HEAD_SAMPLE: u64 = 64 * 1024;
 
 impl SavedState {
     pub fn load(path: &Path) -> Option<Self> {

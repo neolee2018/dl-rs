@@ -20,7 +20,8 @@
 - 连接续流：一段下完直接滚进相邻的空闲段，少发请求
 - 预分配文件 + 按偏移写盘，没有"合并分段"这一步
 - 断点续传：旁路 `.dlstate` 文件，`快照 → fsync 数据 → 原子替换`
-- `If-Range` + ETag/Last-Modified 校验；链接过期可换新地址续传
+- `If-Range` + ETag/Last-Modified 校验；服务器两者都没有时，比对文件开头 64 KB 的哈希
+- 单个连接重试耗尽时，它的分段交还给其他连接，不中断整个下载
 - 服务器限连接（429/503）时自动收缩，之后试探增加
 - 慢连接替换、无 Range 自动降级单连接
 - 文件名解析（RFC 5987、中文、Windows 非法字符/保留名、重名加 `(1)`）
@@ -29,7 +30,9 @@
 ### 流媒体（HLS / DASH）
 - HLS：主播放列表选最高分辨率，支持独立音轨、AES-128 解密、`EXT-X-BYTERANGE`、fMP4（`EXT-X-MAP`）
 - 直播 HLS：持续录制直到播放列表结束；停止录制即保存
-- DASH：静态 MPD，选最佳视频+音频，支持 SegmentTemplate（`$Number$`/`$Time$`/SegmentTimeline）、SegmentList、单文件
+- DASH：静态 MPD，多 Period 依次拼接，选最佳视频+音频，支持 SegmentTemplate（`$Number$`/`$Time$`/SegmentTimeline、presentationTimeOffset）、SegmentList、单文件
+- 分片流式写盘、按空闲时间判超时，大分片中断后从断点继续
+- 中途切换 init 段（插播广告、多 Period）的流分段封装后用 ffmpeg 拼接
 - 分片并发下载、可断点续传；最后用 ffmpeg 无损封装成 mp4
 - 有 DRM 的流（SAMPLE-AES、Widevine/PlayReady）会直接拒绝，不做破解
 
@@ -38,8 +41,10 @@
 - 同时下载数、默认目录、连接数可配置（`settings.json`）
 - 客户端（命令行、扩展、图形界面）通过本机 127.0.0.1 + 随机令牌通信；Cookie 只走本地连接，不出现在命令行
 
-### 浏览器扩展（Chrome / Edge / Brave）
-- 接管浏览器下载（>1 MB），连同 Cookie、Referer、User-Agent 交给队列
+### 浏览器扩展（Chrome / Edge / Brave，不支持 Firefox）
+- 接管浏览器下载（>1 MB；大小未知时只接管常见下载类型），连同 Cookie、Referer、User-Agent 交给队列；表单 POST 产生的下载留给浏览器
+- 流媒体的 Cookie 只发给页面同源的请求，CDN 上的分片和密钥请求不带 Cookie
+- 仅支持 Chromium 内核浏览器；Firefox 不支持 MV3 service worker，暂不可用
 - 嗅探页面媒体：视频/音频文件、HLS、DASH、YouTube googlevideo 流；弹窗里一键下载、查看队列进度、暂停/继续
 - YouTube 的 SABR 流（播放器协商、无文件地址）会标出且不能下载
 
@@ -73,7 +78,7 @@ cargo test --workspace             # 单元 + 集成测试（装了 ffmpeg 时�
 cd gui && npx @tauri-apps/cli@2 build   # 图形界面 + 安装包（需先构建上面两个）
 ```
 
-推送 `v*` 标签后 GitHub Actions 自动编译 Windows / Linux / macOS 并发布。
+推送 `v*` 标签后 GitHub Actions 自动编译并发布：Windows（安装版、免安装版、命令行）和 Linux 命令行；macOS 命令行包只在 GitHub 分配到 macOS 编译机时才有，v0.4.x 没有 macOS 包。
 
 ## 结构
 

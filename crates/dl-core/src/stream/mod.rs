@@ -70,13 +70,16 @@ pub struct Segment {
     pub key: Option<Key>,
     /// media sequence number (HLS default IV)
     pub seq: u64,
+    /// index into the track's `inits` (fMP4 init segment this one needs)
+    pub init: Option<usize>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Track {
     pub name: &'static str,
     pub ext: &'static str,
-    pub init: Option<Segment>,
+    /// init segments; more than one when the stream switches (ads, periods)
+    pub inits: Vec<Segment>,
     pub segments: Vec<Segment>,
 }
 
@@ -121,12 +124,18 @@ impl StreamDownloader {
         self.progress.clone()
     }
 
+    /// Cookies and credentials go only to the page's own origin; segment
+    /// and key requests to other hosts (CDNs) get Referer/User-Agent only.
     fn request(&self, url: &Url) -> reqwest::RequestBuilder {
         let mut r = self
             .client
             .get(url.clone())
             .header(header::ACCEPT_ENCODING, "identity");
+        let same_origin = Url::parse(&self.opts.url).is_ok_and(|o| same_origin(&o, url));
         for (k, v) in &self.opts.headers {
+            if !same_origin && is_credential(k) {
+                continue;
+            }
             r = r.header(k, v);
         }
         r
@@ -256,19 +265,31 @@ impl StreamDownloader {
         }
 
         // assemble
-        let mut parts = vec![];
-        for t in &tracks {
-            let path = work.join(format!("{}.{}", t.name, t.ext));
-            assemble(&work, t, &path)?;
-            parts.push(mux::Part { path, ext: t.ext });
-        }
         let ff = mux::ffmpeg_path();
+        let mut runs = vec![];
+        for t in &tracks {
+            runs.push((
+                assemble(&work, t)?,
+                work.join(format!("{}.{}", t.name, t.ext)),
+                t.ext,
+            ));
+        }
         let work2 = work.clone();
         let out2 = out.clone();
-        let final_path =
-            tokio::task::spawn_blocking(move || mux::finish(&parts, &out2, ff.as_deref()))
-                .await
-                .map_err(|e| anyhow::anyhow!(e))??;
+        let final_path = tokio::task::spawn_blocking(move || -> Result<PathBuf> {
+            let mut parts = vec![];
+            for (files, path, ext) in runs {
+                if files.len() == 1 {
+                    std::fs::rename(&files[0], &path)?;
+                } else {
+                    mux::concat(&files, &path, ff.as_deref())?;
+                }
+                parts.push(mux::Part { path, ext });
+            }
+            Ok(mux::finish(&parts, &out2, ff.as_deref())?)
+        })
+        .await
+        .map_err(|e| anyhow::anyhow!(e))??;
         let _ = std::fs::remove_dir_all(&work2);
         let size = std::fs::metadata(&final_path).map(|m| m.len()).unwrap_or(0);
         self.progress
@@ -282,11 +303,11 @@ impl StreamDownloader {
     async fn download_all(&self, tracks: &[Track], work: &Path) -> Result<()> {
         let mut jobs = vec![];
         for t in tracks {
-            if let Some(i) = &t.init {
-                jobs.push((seg_path(work, t.name, None), i.clone()));
+            for (k, i) in t.inits.iter().enumerate() {
+                jobs.push((init_path(work, t.name, k), i.clone()));
             }
             for (n, s) in t.segments.iter().enumerate() {
-                jobs.push((seg_path(work, t.name, Some(n)), s.clone()));
+                jobs.push((seg_path(work, t.name, n), s.clone()));
             }
         }
         let total_jobs = jobs.len() as u64;
@@ -297,6 +318,12 @@ impl StreamDownloader {
                 self.progress.downloaded.fetch_add(m.len(), Relaxed);
                 done_jobs += 1;
             } else {
+                // a partial segment from an earlier run is resumed, count it
+                if let Ok(m) = std::fs::metadata(p.with_extension("tmp")) {
+                    if s.key.is_none() {
+                        self.progress.downloaded.fetch_add(m.len(), Relaxed);
+                    }
+                }
                 pending.push((p, s));
             }
         }
@@ -341,10 +368,16 @@ impl StreamDownloader {
         loop {
             let (text, base) = self.fetch_text(url).await?;
             let p = hls::parse_media(&text, &base)?;
-            if let (false, Some(i)) = (init_done, &p.init) {
-                self.fetch_segment(i, &seg_path(work, track.name, None))
+            if let (false, Some(i)) = (init_done, p.inits.first()) {
+                if p.inits.len() > 1 {
+                    return Err(anyhow::anyhow!(
+                        "live HLS that switches init segments is not supported"
+                    )
+                    .into());
+                }
+                self.fetch_segment(i, &init_path(work, track.name, 0))
                     .await?;
-                track.init = Some(i.clone());
+                track.inits = vec![i.clone()];
                 init_done = true;
             }
             let fresh: Vec<Segment> = p
@@ -357,7 +390,7 @@ impl StreamDownloader {
                 if self.cancel.is_cancelled() {
                     break;
                 }
-                self.fetch_segment(s, &seg_path(work, track.name, Some(n)))
+                self.fetch_segment(s, &seg_path(work, track.name, n))
                     .await?;
                 track.segments.push(s.clone());
                 seen_seq = Some(s.seq);
@@ -416,56 +449,157 @@ impl StreamDownloader {
         }
     }
 
+    /// Stream one segment to `<seg>.tmp` (resuming a partial one when the
+    /// server allows), then rename it. Timeouts count idle time only, so a
+    /// large single-file representation never times out while data flows.
     async fn try_fetch(&self, s: &Segment, path: &Path) -> Result<()> {
-        let mut req = self.request(&s.url);
-        if let Some((off, len)) = s.range {
-            req = req.header(header::RANGE, format!("bytes={}-{}", off, off + len - 1));
+        use tokio::io::AsyncWriteExt;
+        let tmp = path.with_extension("tmp");
+        let encrypted = s.key.is_some();
+        // encrypted segments are small and decrypted as a whole: no partials
+        let have = if encrypted {
+            let _ = tokio::fs::remove_file(&tmp).await;
+            0
+        } else {
+            tokio::fs::metadata(&tmp)
+                .await
+                .map(|m| m.len())
+                .unwrap_or(0)
+        };
+        let (off, end) = match s.range {
+            Some((o, l)) => (o, Some(o + l)),
+            None => (0, None),
+        };
+        let start = off + have;
+        if end.is_some_and(|e| start >= e) {
+            tokio::fs::rename(&tmp, path).await?;
+            return Ok(());
         }
-        let resp = tokio::time::timeout(self.opts.read_timeout, req.send())
+        let mut req = self.request(&s.url);
+        if s.range.is_some() || have > 0 {
+            let r = match end {
+                Some(e) => format!("bytes={start}-{}", e - 1),
+                None => format!("bytes={start}-"),
+            };
+            req = req.header(header::RANGE, r);
+        }
+        let idle = self.opts.read_timeout;
+        let resp = tokio::time::timeout(idle, req.send())
             .await
-            .map_err(|_| DlError::ReadTimeout(self.opts.read_timeout))??;
+            .map_err(|_| DlError::ReadTimeout(idle))??;
         let st = resp.status();
+        if st == reqwest::StatusCode::RANGE_NOT_SATISFIABLE && have > 0 {
+            let _ = tokio::fs::remove_file(&tmp).await;
+            return Err(DlError::Status(416));
+        }
         if !st.is_success() {
             return Err(DlError::Status(st.as_u16()));
         }
-        let ranged_ok = st == reqwest::StatusCode::PARTIAL_CONTENT;
-        let mut body = tokio::time::timeout(self.opts.read_timeout * 4, resp.bytes())
-            .await
-            .map_err(|_| DlError::ReadTimeout(self.opts.read_timeout))??
-            .to_vec();
-        if let Some((off, len)) = s.range {
-            if !ranged_ok {
-                // server sent the whole file: cut the range out ourselves
-                let end = (off + len) as usize;
-                if body.len() < end {
-                    return Err(DlError::SizeMismatch {
-                        expected: end as u64,
-                        actual: body.len() as u64,
-                    });
+        let partial = st == reqwest::StatusCode::PARTIAL_CONTENT;
+        if partial {
+            if let Some((a, _, _)) = resp
+                .headers()
+                .get(header::CONTENT_RANGE)
+                .and_then(|v| v.to_str().ok())
+                .and_then(crate::probe::parse_content_range)
+            {
+                if a != start {
+                    return Err(DlError::BadContentRange(format!("asked {start}, got {a}")));
                 }
-                body = body[off as usize..end].to_vec();
             }
+        }
+        // a 200 is the whole resource: skip to our range and start over
+        let (mut skip, mut remaining, resumed) = if partial {
+            (0u64, end.map(|e| e - start), have)
+        } else {
+            (off, end.map(|e| e - off), 0)
+        };
+        if !partial && have > 0 {
+            self.progress
+                .downloaded
+                .fetch_sub(have.min(self.progress.downloaded.load(Relaxed)), Relaxed);
+        }
+        let mut file = if resumed > 0 {
+            tokio::fs::OpenOptions::new()
+                .append(true)
+                .open(&tmp)
+                .await?
+        } else {
+            tokio::fs::File::create(&tmp).await?
+        };
+        let mut buf = Vec::new();
+        let mut body = resp.bytes_stream();
+        loop {
+            if remaining == Some(0) {
+                break;
+            }
+            let next = tokio::select! {
+                n = tokio::time::timeout(idle, body.next()) => n.map_err(|_| DlError::ReadTimeout(idle))?,
+                _ = self.cancel.cancelled() => return Err(DlError::Cancelled),
+            };
+            let Some(chunk) = next else { break };
+            let mut chunk = &chunk?[..];
+            if skip > 0 {
+                let k = skip.min(chunk.len() as u64) as usize;
+                chunk = &chunk[k..];
+                skip -= k as u64;
+            }
+            if let Some(r) = remaining.as_mut() {
+                let k = (*r).min(chunk.len() as u64) as usize;
+                chunk = &chunk[..k];
+                *r -= k as u64;
+            }
+            if chunk.is_empty() {
+                continue;
+            }
+            if encrypted {
+                buf.extend_from_slice(chunk);
+            } else {
+                file.write_all(chunk).await?;
+                self.progress
+                    .downloaded
+                    .fetch_add(chunk.len() as u64, Relaxed);
+            }
+            if let Some(limit) = self.opts.rate_limit {
+                tokio::time::sleep(Duration::from_secs_f64(
+                    chunk.len() as f64 / limit.max(1) as f64,
+                ))
+                .await;
+            }
+        }
+        if let Some(r) = remaining.filter(|r| *r > 0) {
+            file.flush().await?;
+            return Err(DlError::SizeMismatch {
+                expected: end.unwrap_or(0) - off,
+                actual: end.unwrap_or(0) - off - r,
+            });
         }
         if let Some(k) = &s.key {
             let key = self.key(k).await?;
             let iv = k.iv.unwrap_or_else(|| (s.seq as u128).to_be_bytes());
-            body = decrypt(&key, &iv, &body)?;
+            let plain = decrypt(&key, &iv, &buf)?;
+            file.write_all(&plain).await?;
+            self.progress
+                .downloaded
+                .fetch_add(plain.len() as u64, Relaxed);
         }
-        if let Some(limit) = self.opts.rate_limit {
-            // simple pacing for streams: sleep for the time this segment "costs"
-            tokio::time::sleep(Duration::from_secs_f64(
-                body.len() as f64 / limit.max(1) as f64,
-            ))
-            .await;
-        }
-        let tmp = path.with_extension("tmp");
-        tokio::fs::write(&tmp, &body).await?;
+        file.flush().await?;
+        drop(file);
         tokio::fs::rename(&tmp, path).await?;
-        self.progress
-            .downloaded
-            .fetch_add(body.len() as u64, Relaxed);
         Ok(())
     }
+}
+
+pub fn same_origin(a: &Url, b: &Url) -> bool {
+    a.scheme() == b.scheme()
+        && a.host_str() == b.host_str()
+        && a.port_or_known_default() == b.port_or_known_default()
+}
+
+fn is_credential(header: &str) -> bool {
+    ["cookie", "authorization", "proxy-authorization"]
+        .iter()
+        .any(|h| header.eq_ignore_ascii_case(h))
 }
 
 pub fn decrypt(key: &[u8; 16], iv: &[u8; 16], data: &[u8]) -> Result<Vec<u8>> {
@@ -502,31 +636,48 @@ fn unique_stream_path(p: &Path) -> PathBuf {
         .unwrap()
 }
 
-fn seg_path(work: &Path, track: &str, n: Option<usize>) -> PathBuf {
-    match n {
-        None => work.join(format!("{track}_init.seg")),
-        Some(n) => work.join(format!("{track}_{n:06}.seg")),
-    }
+fn seg_path(work: &Path, track: &str, n: usize) -> PathBuf {
+    work.join(format!("{track}_{n:06}.seg"))
 }
 
-fn assemble(work: &Path, t: &Track, out: &Path) -> Result<()> {
+fn init_path(work: &Path, track: &str, k: usize) -> PathBuf {
+    work.join(format!("{track}_init{k}.seg"))
+}
+
+/// Concatenate segments into one file per run of segments sharing an init
+/// segment. Usually that is a single file; a stream that switches init
+/// segments (ad breaks, DASH periods) yields several.
+fn assemble(work: &Path, t: &Track) -> Result<Vec<PathBuf>> {
     use std::io::Write;
-    let mut f = std::io::BufWriter::new(std::fs::File::create(out)?);
-    if t.init.is_some() {
-        std::io::copy(
-            &mut std::fs::File::open(seg_path(work, t.name, None))?,
-            &mut f,
-        )?;
-    }
-    for n in 0..t.segments.len() {
-        let p = seg_path(work, t.name, Some(n));
+    let mut runs: Vec<PathBuf> = vec![];
+    let mut cur: Option<(Option<usize>, std::io::BufWriter<std::fs::File>)> = None;
+    for (n, s) in t.segments.iter().enumerate() {
+        if cur.as_ref().is_none_or(|(init, _)| *init != s.init) {
+            if let Some((_, mut f)) = cur.take() {
+                f.flush()?;
+            }
+            let path = work.join(format!("{}.run{}.{}", t.name, runs.len(), t.ext));
+            let mut f = std::io::BufWriter::new(std::fs::File::create(&path)?);
+            if let Some(k) = s.init {
+                std::io::copy(
+                    &mut std::fs::File::open(init_path(work, t.name, k))?,
+                    &mut f,
+                )?;
+            }
+            runs.push(path);
+            cur = Some((s.init, f));
+        }
+        let p = seg_path(work, t.name, n);
+        let f = &mut cur.as_mut().unwrap().1;
         std::io::copy(
             &mut std::fs::File::open(&p).with_context(|| format!("missing {}", p.display()))?,
-            &mut f,
+            f,
         )?;
     }
-    f.flush()?;
-    Ok(())
+    if let Some((_, mut f)) = cur.take() {
+        f.flush()?;
+    }
+    Ok(runs)
 }
 
 #[cfg(test)]

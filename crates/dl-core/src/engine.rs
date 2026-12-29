@@ -2,15 +2,16 @@
 
 use crate::config::DownloadOptions;
 use crate::error::{DlError, Result};
-use crate::fileio::{preallocate, write_all_at};
+use crate::fileio::{preallocate, read_exact_at, write_all_at};
 use crate::filename;
 use crate::probe::{self, apply_headers, check_throttle, parse_content_range, ProbeResult};
 use crate::ratelimit::RateLimiter;
 use crate::segments::{Plan, WorkerId};
-use crate::state::{side_paths, SavedState, STATE_VERSION};
+use crate::state::{side_paths, SavedState, HEAD_SAMPLE, STATE_VERSION};
 
 use futures_util::StreamExt;
 use reqwest::{header, Client, Response, StatusCode};
+use sha2::Digest;
 use std::collections::HashMap;
 use std::fs::{File, OpenOptions};
 use std::path::{Path, PathBuf};
@@ -324,6 +325,35 @@ impl Downloader {
 
     // ------------------------------------------------------------ segmented
 
+    /// For servers without validators: fetch the first bytes again and
+    /// compare with the hash saved at download time.
+    async fn head_matches(&self, probe: &ProbeResult, s: &SavedState) -> bool {
+        let Some(want) = &s.head_sha else {
+            info!("no validator and no saved sample; starting over");
+            return false;
+        };
+        let mut rb = self
+            .client
+            .get(probe.final_url.clone())
+            .header(header::RANGE, format!("bytes=0-{}", HEAD_SAMPLE - 1))
+            .header(header::ACCEPT_ENCODING, "identity");
+        rb = apply_headers(rb, &self.opts.headers);
+        let got = async {
+            let r = rb.send().await.ok()?;
+            if r.status() != StatusCode::PARTIAL_CONTENT {
+                return None;
+            }
+            let b = r.bytes().await.ok()?;
+            (b.len() as u64 == HEAD_SAMPLE).then(|| hex::encode(sha2::Sha256::digest(&b)))
+        }
+        .await;
+        let ok = got.as_deref() == Some(want.as_str());
+        if !ok {
+            warn!("remote file start differs from the saved download; starting over");
+        }
+        ok
+    }
+
     async fn run_segmented(&self, probe: ProbeResult, t: &Target, total: u64) -> Result<()> {
         let validator = probe
             .etag
@@ -336,16 +366,27 @@ impl Downloader {
             let part_ok = std::fs::metadata(&t.part)
                 .map(|m| m.len() == total)
                 .unwrap_or(false);
-            let same = |a: &Option<String>, b: &Option<String>| match (a, b) {
-                (Some(a), Some(b)) => a == b,
-                _ => true,
-            };
+            // a validator that appeared or vanished counts as a change
+            let same = |a: &Option<String>, b: &Option<String>| a == b;
             part_ok
                 && s.total == total
                 && same(&s.etag, &probe.etag)
                 && same(&s.last_modified, &probe.last_modified)
         });
 
+        // without ETag/Last-Modified, compare a hash of the first bytes
+        let saved = match saved {
+            Some(s) if s.etag.is_none() && s.last_modified.is_none() => {
+                if self.head_matches(&probe, &s).await {
+                    Some(s)
+                } else {
+                    None
+                }
+            }
+            other => other,
+        };
+
+        let saved_head = saved.as_ref().and_then(|s| s.head_sha.clone());
         let (file, plan, first_resp) = match saved {
             Some(s) => {
                 info!(
@@ -394,6 +435,7 @@ impl Downloader {
             active: AtomicUsize::new(0),
             progress: self.progress.clone(),
             stats: Mutex::new(HashMap::new()),
+            head_sha: Arc::new(Mutex::new(saved_head)),
             opts: self.opts.clone(),
         });
         let state_meta = SavedState {
@@ -404,6 +446,7 @@ impl Downloader {
             etag: probe.etag.clone(),
             last_modified: probe.last_modified.clone(),
             segments: vec![],
+            head_sha: None,
         };
         // write a state file right away so even an early crash can resume
         save_state(&sh, &state_meta, &t.state).await?;
@@ -502,6 +545,8 @@ struct Shared {
     active: AtomicUsize,
     progress: Arc<Progress>,
     stats: Mutex<HashMap<WorkerId, Arc<WorkerStat>>>,
+    /// cached hash of the first bytes (servers without validators)
+    head_sha: Arc<Mutex<Option<String>>>,
     opts: DownloadOptions,
 }
 
@@ -519,8 +564,24 @@ async fn save_state(sh: &Arc<Shared>, meta: &SavedState, path: &Path) -> Result<
     st.segments = sh.plan.lock().unwrap().snapshot();
     let file = sh.file.clone();
     let path = path.to_path_buf();
+    let need_head = st.etag.is_none() && st.last_modified.is_none() && st.total >= HEAD_SAMPLE;
+    let head_done = st.segments.iter().any(|s| s[0] == 0 && s[2] >= HEAD_SAMPLE);
+    let cached = sh.head_sha.lock().unwrap().clone();
+    let head_cache = sh.head_sha.clone();
     tokio::task::spawn_blocking(move || -> std::io::Result<()> {
         file.sync_data()?;
+        if need_head && head_done {
+            st.head_sha = match cached {
+                Some(h) => Some(h),
+                None => {
+                    let mut buf = vec![0u8; HEAD_SAMPLE as usize];
+                    read_exact_at(&file, &mut buf, 0)?;
+                    let h = hex::encode(sha2::Sha256::digest(&buf));
+                    *head_cache.lock().unwrap() = Some(h.clone());
+                    Some(h)
+                }
+            };
+        }
         st.save_atomic(&path)
     })
     .await
@@ -581,6 +642,7 @@ async fn coordinate(
     grow_tick.tick().await;
 
     let mut first_err: Option<DlError> = None;
+    let mut worker_failures = 0u32;
     loop {
         tokio::select! {
             joined = set.join_next() => {
@@ -596,6 +658,15 @@ async fn coordinate(
                 sh.progress.connections.store(sh.active.load(SeqCst), Relaxed);
                 match joined {
                     Ok(Ok(())) => {}
+                    // one connection gave up but others are still working:
+                    // its range is back in the pool for them to take over
+                    Ok(Err(DlError::TooManyFailures(msg)))
+                        if sh.active.load(SeqCst) > 0 && worker_failures < 2 * max as u32 =>
+                    {
+                        worker_failures += 1;
+                        warn!("a connection gave up ({msg}); others continue");
+                        continue;
+                    }
                     Ok(Err(e)) => { first_err = Some(e); break; }
                     Err(join_err) => { first_err = Some(DlError::Other(join_err.into())); break; }
                 }
@@ -616,7 +687,7 @@ async fn coordinate(
                 let t = sh.target.load(SeqCst);
                 if t < max {
                     sh.target.store(t + 1, SeqCst);
-                    if sh.plan.lock().unwrap().has_work() {
+                    if sh.active.load(SeqCst) < t + 1 && sh.plan.lock().unwrap().has_work() {
                         spawn(&mut set, &mut next_id, None);
                     }
                 }

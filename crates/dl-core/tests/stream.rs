@@ -16,6 +16,11 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 const KEY: [u8; 16] = *b"0123456789abcdef";
+const BIG: u64 = 2_500_000;
+
+fn big_byte(i: u64) -> u8 {
+    (i.wrapping_mul(131) >> 3) as u8
+}
 const SEGS: usize = 8;
 
 fn seg_bytes(track: &str, n: usize) -> Vec<u8> {
@@ -45,6 +50,10 @@ fn blob() -> (Vec<u8>, Vec<(usize, usize)>) {
 
 #[derive(Clone, Default)]
 struct Srv {
+    /// (path, had a Cookie header)
+    cookies: Arc<std::sync::Mutex<Vec<(String, bool)>>>,
+    /// Range headers seen for the big single-file representation
+    big_ranges: Arc<std::sync::Mutex<Vec<String>>>,
     seg_requests: Arc<AtomicUsize>,
     delay_ms: Arc<AtomicUsize>,
     started: Arc<std::sync::Mutex<Option<Instant>>>,
@@ -57,7 +66,52 @@ async fn handler(
 ) -> Response {
     let text = |t: String, ct: &'static str| ([(header::CONTENT_TYPE, ct)], t).into_response();
     let m3u8 = "application/vnd.apple.mpegurl";
+    if path.starts_with("xo/") {
+        s.cookies
+            .lock()
+            .unwrap()
+            .push((path.clone(), headers.contains_key(header::COOKIE)));
+    }
     match path.as_str() {
+        "xo/index.m3u8" => {
+            // segments live on "another host": same server reached as localhost
+            let host = headers.get(header::HOST).unwrap().to_str().unwrap().replace("127.0.0.1", "localhost");
+            let mut t = "#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-KEY:METHOD=AES-128,URI=\"/xo/key.bin\"\n".to_string();
+            t += &format!("#EXTINF:2,\nhttp://{host}/xo/seg0.ts\n#EXTINF:2,\nseg1.ts\n#EXT-X-ENDLIST\n");
+            text(t, m3u8)
+        }
+        "xo/key.bin" => KEY.to_vec().into_response(),
+        p if p.starts_with("xo/seg") => {
+            let n: u64 = p.trim_start_matches("xo/seg").trim_end_matches(".ts").parse().unwrap();
+            encrypt(&seg_bytes("x", n as usize), n).into_response()
+        }
+        "big/manifest.mpd" => text(
+            r#"<MPD type="static" mediaPresentationDuration="PT60S"><Period><AdaptationSet mimeType="video/mp4">
+<Representation id="v" bandwidth="1"><BaseURL>video.mp4</BaseURL><SegmentBase indexRange="0-99"/></Representation>
+</AdaptationSet></Period></MPD>"#
+                .into(),
+            "application/dash+xml",
+        ),
+        "big/video.mp4" => {
+            let r = headers.get(header::RANGE).and_then(|v| v.to_str().ok()).map(String::from);
+            s.big_ranges.lock().unwrap().push(r.clone().unwrap_or_default());
+            let start: u64 = r.as_deref().map(|r| r.trim_start_matches("bytes=").split('-').next().unwrap().parse().unwrap()).unwrap_or(0);
+            let t0 = tokio::time::Instant::now();
+            let body = futures_util::stream::unfold(start, move |pos| async move {
+                if pos >= BIG {
+                    return None;
+                }
+                let n = (32 * 1024).min(BIG - pos);
+                tokio::time::sleep_until(t0 + Duration::from_secs_f64((pos - start + n) as f64 / 1_000_000.0)).await;
+                let data: Vec<u8> = (pos..pos + n).map(big_byte).collect();
+                Some((Ok::<_, std::io::Error>(bytes::Bytes::from(data)), pos + n))
+            });
+            let mut b = Response::builder().header(header::CONTENT_LENGTH, BIG - start).header(header::ACCEPT_RANGES, "bytes");
+            if r.is_some() {
+                b = b.status(StatusCode::PARTIAL_CONTENT).header(header::CONTENT_RANGE, format!("bytes {start}-{}/{BIG}", BIG - 1));
+            }
+            b.body(axum::body::Body::from_stream(body)).unwrap()
+        }
         "hls/master.m3u8" => text(
             "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=300000,RESOLUTION=320x180\nlow/index.m3u8\n\
              #EXT-X-STREAM-INF:BANDWIDTH=900000,RESOLUTION=1280x720\nhi/index.m3u8\n"
@@ -308,4 +362,68 @@ async fn live_hls_is_recorded_until_endlist() {
         .unwrap();
     let want: Vec<u8> = (0..6).flat_map(|n| seg_bytes("l", n)).collect();
     assert_eq!(std::fs::read(out).unwrap(), want);
+}
+
+#[tokio::test]
+async fn cookies_stay_on_the_page_origin() {
+    let (base, srv) = server().await;
+    let d = tmp();
+    let mut o = opts(format!("{base}/xo/index.m3u8"), &d.0);
+    o.headers = vec![
+        ("Cookie".into(), "session=secret".into()),
+        ("Referer".into(), "https://site/page".into()),
+    ];
+    let out = StreamDownloader::new(o, None).unwrap().run().await.unwrap();
+    let want: Vec<u8> = (0..2).flat_map(|n| seg_bytes("x", n)).collect();
+    assert_eq!(std::fs::read(out).unwrap(), want);
+    let seen = srv.cookies.lock().unwrap().clone();
+    let had = |p: &str| seen.iter().find(|(x, _)| x == p).map(|(_, c)| *c).unwrap();
+    assert!(had("xo/index.m3u8"), "same origin gets the cookie");
+    assert!(had("xo/key.bin"), "same-origin key gets the cookie");
+    assert!(had("xo/seg1.ts"), "relative segment is same origin");
+    assert!(
+        !had("xo/seg0.ts"),
+        "cross-origin segment must not get the cookie"
+    );
+}
+
+#[tokio::test]
+async fn large_single_file_streams_and_resumes() {
+    let (base, srv) = server().await;
+    let d = tmp();
+    let mut o = opts(format!("{base}/big/manifest.mpd"), &d.0);
+    // total transfer takes ~2.5 s; only idle time may count toward this
+    o.read_timeout = Duration::from_millis(400);
+    o.max_retries = 0;
+    o.output = Some(d.0.join("big.mp4"));
+    let dl = StreamDownloader::new(o.clone(), None).unwrap();
+    let cancel = dl.cancel_handle();
+    let p = dl.progress();
+    tokio::spawn(async move {
+        while p.downloaded() < 800_000 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        cancel.cancel();
+    });
+    assert!(matches!(dl.run().await, Err(DlError::Cancelled)));
+    let out = StreamDownloader::new(o, None).unwrap().run().await.unwrap();
+    let got = std::fs::read(&out).unwrap();
+    assert_eq!(got.len() as u64, BIG);
+    assert!(got
+        .iter()
+        .enumerate()
+        .all(|(i, b)| *b == big_byte(i as u64)));
+    let ranges = srv.big_ranges.lock().unwrap().clone();
+    assert_eq!(ranges.len(), 2, "{ranges:?}");
+    let resumed_at: u64 = ranges[1]
+        .trim_start_matches("bytes=")
+        .split('-')
+        .next()
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!(
+        resumed_at >= 800_000,
+        "second request continues the partial segment: {ranges:?}"
+    );
 }

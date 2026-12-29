@@ -43,7 +43,8 @@ export async function sendToDl({ url, referrer, filename, kind }) {
   return native({
     action: "download",
     url,
-    kind: kind || "file",
+    // "auto" lets the queue recognise .m3u8 / .mpd links as streams
+    kind: kind || "auto",
     referrer: referrer || "",
     filename: filename || "",
     cookies: await cookieHeader(url),
@@ -54,6 +55,28 @@ export async function sendToDl({ url, referrer, filename, kind }) {
 
 // ------------------------------------------------------------ takeover
 
+const DOWNLOAD_EXT = /\.(zip|7z|rar|gz|tgz|xz|bz2|zst|tar|iso|img|dmg|pkg|exe|msi|msix|appx|apk|deb|rpm|appimage|bin|mp4|mkv|avi|mov|webm|flv|m4v|mp3|flac|wav|m4a|aac|ogg|pdf|epub)$/i;
+export function looksLikeDownload(name) {
+  const base = String(name || "").split(/[?#]/)[0].split(/[\\/]/).pop();
+  return DOWNLOAD_EXT.test(base);
+}
+
+// URLs recently requested with a body (form POST etc.)
+const posted = new Map(); // url -> time
+function wasPosted(url) {
+  const t = posted.get(url);
+  return t !== undefined && Date.now() - t < 120000;
+}
+chrome.webRequest.onBeforeRequest.addListener(
+  (d) => {
+    if (d.method && d.method !== "GET") {
+      posted.set(d.url, Date.now());
+      if (posted.size > 200) posted.delete(posted.keys().next().value);
+    }
+  },
+  { urls: ["<all_urls>"], types: ["main_frame", "sub_frame", "other"] }
+);
+
 chrome.downloads.onCreated.addListener(async (item) => {
   const s = await settings();
   const url = item.finalUrl || item.url;
@@ -62,7 +85,11 @@ chrome.downloads.onCreated.addListener(async (item) => {
     bypass.delete(url);
     return;
   }
+  // a form POST cannot be replayed as a GET: leave it to the browser
+  if (wasPosted(item.url) || wasPosted(url)) return;
   if (item.totalBytes > 0 && item.totalBytes < s.minTakeover) return;
+  // unknown size: only take over things that look like real downloads
+  if (item.totalBytes <= 0 && !looksLikeDownload(item.filename || url)) return;
 
   await chrome.downloads.cancel(item.id).catch(() => {});
   await chrome.downloads.erase({ id: item.id }).catch(() => {});

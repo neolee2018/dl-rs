@@ -679,9 +679,9 @@ fn delete_files(rec: &Record) {
         let (part, state) = dl_core::state::side_paths(&p);
         let _ = std::fs::remove_file(part);
         let _ = std::fs::remove_file(state);
-        if rec.status != Status::Done {
-            let _ = std::fs::remove_file(&p);
-        }
+        // "--delete" removes the download itself too, finished or not
+        let _ = std::fs::remove_file(&p);
+        let _ = std::fs::remove_dir_all(dl_core::stream::parts_dir(&p));
     }
 }
 

@@ -33,12 +33,17 @@ struct Q {
     name: Option<String>,
     /// answer 429 when more than this many bodies are being streamed
     maxconn: Option<usize>,
+    /// the first N distinct non-zero range starts fail (HTTP 500) 3 times each
+    poison: Option<usize>,
 }
 
 #[derive(Clone, Default)]
 struct Srv {
     active: Arc<AtomicUsize>,
     requests: Arc<AtomicUsize>,
+    poisoned: Arc<std::sync::Mutex<std::collections::HashMap<u64, u32>>>,
+    /// content generation; bumping it changes every byte (file replaced)
+    generation: Arc<AtomicUsize>,
 }
 
 struct ConnGuard(Arc<AtomicUsize>);
@@ -95,6 +100,18 @@ async fn file(State(srv): State<Srv>, Query(q): Query<Q>, headers: HeaderMap) ->
                     .body(Body::empty())
                     .unwrap();
             }
+            if let Some(n) = q.poison.filter(|_| a > 0) {
+                let mut m = srv.poisoned.lock().unwrap();
+                let known = m.len();
+                let fails = m.entry(a).or_insert(if known < n { 3 } else { 0 });
+                if *fails > 0 {
+                    *fails -= 1;
+                    return Response::builder()
+                        .status(StatusCode::INTERNAL_SERVER_ERROR)
+                        .body(Body::empty())
+                        .unwrap();
+                }
+            }
             start = a;
             if !b.is_empty() {
                 end = (b.parse::<u64>().unwrap() + 1).min(q.size);
@@ -108,6 +125,7 @@ async fn file(State(srv): State<Srv>, Query(q): Query<Q>, headers: HeaderMap) ->
     let bps = q.bps;
     let guard = Arc::new(guard);
     let t0 = tokio::time::Instant::now();
+    let gen = srv.generation.load(Ordering::SeqCst) as u8;
     let s = stream::unfold((start, 0u64), move |(pos, sent)| {
         let _keep = &guard; // moved into the closure: released when the body is dropped
         async move {
@@ -128,7 +146,7 @@ async fn file(State(srv): State<Srv>, Query(q): Query<Q>, headers: HeaderMap) ->
                 )
                 .await;
             }
-            let data: Vec<u8> = (pos..pos + n).map(byte_at).collect();
+            let data: Vec<u8> = (pos..pos + n).map(|i| byte_at(i) ^ gen).collect();
             Some((
                 Ok::<_, std::io::Error>(Bytes::from(data)),
                 (pos + n, sent + n),
@@ -429,4 +447,60 @@ async fn adapts_to_connection_limit_without_request_storm() {
     // connections roll into idle neighbours instead of re-requesting
     let reqs = srv.requests.load(Ordering::SeqCst);
     assert!(reqs < 20, "{reqs} requests");
+}
+
+#[tokio::test]
+async fn one_connection_giving_up_does_not_fail_the_download() {
+    let (base, _srv) = server_with_state().await;
+    let d = tmp();
+    let out = d.0.join("p.bin");
+    let size = 8 * MB;
+    let mut o = opts(
+        format!("{base}/file?size={size}&poison=2&bps=4000000"),
+        &out,
+    );
+    o.connections = 4;
+    o.max_retries = 2;
+    Downloader::new(o).unwrap().run().await.unwrap();
+    assert_file(&out, size);
+}
+
+#[tokio::test]
+async fn resume_without_validators_detects_a_replaced_file() {
+    let (base, srv) = server_with_state().await;
+    let d = tmp();
+    let out = d.0.join("nv.bin");
+    let size = 4 * MB;
+    let mut o = opts(format!("{base}/file?size={size}&bps=1000000"), &out);
+    o.connections = 2;
+    o.save_interval = Duration::from_millis(100);
+    let dl = Downloader::new(o.clone()).unwrap();
+    let cancel = dl.cancel_handle();
+    let p = dl.progress();
+    tokio::spawn(async move {
+        while p.downloaded() < 600 * 1024 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        cancel.cancel();
+    });
+    assert!(dl.run().await.is_err());
+    let (_, state) = dl_core::state::side_paths(&out);
+    let st = dl_core::state::SavedState::load(&state).unwrap();
+    assert!(
+        st.etag.is_none() && st.head_sha.is_some(),
+        "head sample saved"
+    );
+
+    // the server now serves different bytes of the same size
+    srv.generation.store(1, Ordering::SeqCst);
+    let mut o2 = o.clone();
+    o2.url = format!("{base}/file?size={size}");
+    Downloader::new(o2).unwrap().run().await.unwrap();
+    let got = std::fs::read(&out).unwrap();
+    let want: Vec<u8> = (0..size).map(|i| byte_at(i) ^ 1).collect();
+    assert!(
+        got == want,
+        "must restart instead of mixing old and new bytes"
+    );
 }

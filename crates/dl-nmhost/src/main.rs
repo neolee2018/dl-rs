@@ -1,10 +1,12 @@
-//! dl-nmhost: Chrome/Edge/Firefox Native Messaging host.
+//! dl-nmhost: Chrome/Edge Native Messaging host.
 //!
 //! The browser starts this program and talks to it over stdin/stdout
 //! (4-byte little-endian length + UTF-8 JSON). For every `download`
 //! message it launches `dl` (next to this executable) in its own window.
 //!
-//! `dl-nmhost install`   register the host for Chrome, Edge, Chromium, Brave, Firefox
+//! `dl-nmhost install`   register the host for Chrome, Edge, Chromium and Brave
+//! (the extension is MV3 with a service worker, which Firefox does not run;
+//! `uninstall` still removes Firefox entries left by older versions)
 //! `dl-nmhost uninstall` remove the registration
 
 use anyhow::{bail, Context, Result};
@@ -254,9 +256,8 @@ fn install() -> Result<String> {
     let dir = exe_dir()?;
     let host = std::env::current_exe()?;
     let chrome = dir.join(format!("{HOST_NAME}.json"));
-    let firefox = dir.join(format!("{HOST_NAME}.firefox.json"));
     std::fs::write(&chrome, manifest_json(&host, false))?;
-    std::fs::write(&firefox, manifest_json(&host, true))?;
+    let _ = std::fs::remove_file(dir.join(format!("{HOST_NAME}.firefox.json")));
     let keys = [
         (r"Software\Google\Chrome\NativeMessagingHosts", &chrome),
         (r"Software\Microsoft\Edge\NativeMessagingHosts", &chrome),
@@ -265,7 +266,6 @@ fn install() -> Result<String> {
             r"Software\BraveSoftware\Brave-Browser\NativeMessagingHosts",
             &chrome,
         ),
-        (r"Software\Mozilla\NativeMessagingHosts", &firefox),
     ];
     for (k, file) in keys {
         let key = format!(r"HKCU\{k}\{HOST_NAME}");
@@ -282,7 +282,7 @@ fn install() -> Result<String> {
         }
     }
     Ok(format!(
-        "registered {HOST_NAME} for Chrome, Edge, Chromium, Brave and Firefox\nmanifest: {}",
+        "registered {HOST_NAME} for Chrome, Edge, Chromium and Brave\nmanifest: {}",
         chrome.display()
     ))
 }
@@ -338,9 +338,14 @@ fn install() -> Result<String> {
     let host = std::env::current_exe()?;
     let mut done = vec![];
     for (dir, ff) in host_dirs() {
-        std::fs::create_dir_all(&dir)?;
         let f = dir.join(format!("{HOST_NAME}.json"));
-        std::fs::write(&f, manifest_json(&host, ff))?;
+        if ff {
+            // Firefox cannot run the MV3 extension; drop old registrations
+            let _ = std::fs::remove_file(&f);
+            continue;
+        }
+        std::fs::create_dir_all(&dir)?;
+        std::fs::write(&f, manifest_json(&host, false))?;
         done.push(f.display().to_string());
     }
     Ok(format!("registered {HOST_NAME}:\n{}", done.join("\n")))

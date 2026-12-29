@@ -77,33 +77,30 @@ fn set_settings(settings: Settings) -> Result<Settings, String> {
 }
 
 /// Open a finished file, or show it in the file manager.
+///
+/// File names come from servers, so nothing here goes through a shell:
+/// the path must be a file of a finished task in the queue, and it is
+/// handed to the OS opener (ShellExecuteW on Windows) as one argument.
 #[tauri::command(async)]
-fn open_path(path: String, reveal: bool) -> Result<(), String> {
+fn open_path(app: tauri::AppHandle, path: String, reveal: bool) -> Result<(), String> {
+    use tauri_plugin_opener::OpenerExt;
+    let known = call(Request::List)?
+        .tasks
+        .unwrap_or_default()
+        .into_iter()
+        .any(|t| t.status == dl_ipc::Status::Done && t.file.as_deref() == Some(path.as_str()));
+    if !known {
+        return Err("not a finished download".into());
+    }
     let p = PathBuf::from(&path);
-    let res = if cfg!(windows) {
-        if reveal {
-            Command::new("explorer").arg(format!("/select,{}", p.display())).spawn()
-        } else {
-            let mut c = Command::new("cmd");
-            c.args(["/C", "start", ""]).arg(&p);
-            #[cfg(windows)]
-            {
-                use std::os::windows::process::CommandExt;
-                c.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-            }
-            c.spawn()
-        }
-    } else if cfg!(target_os = "macos") {
-        let mut c = Command::new("open");
-        if reveal {
-            c.arg("-R");
-        }
-        c.arg(&p).spawn()
+    if !p.is_file() {
+        return Err("file no longer exists".into());
+    }
+    if reveal {
+        app.opener().reveal_item_in_dir(&p).map_err(|e| e.to_string())
     } else {
-        let target = if reveal { p.parent().map(Path::to_path_buf).unwrap_or(p.clone()) } else { p.clone() };
-        Command::new("xdg-open").arg(target).spawn()
-    };
-    res.map(|_| ()).map_err(|e| e.to_string())
+        app.opener().open_path(path, None::<&str>).map_err(|e| e.to_string())
+    }
 }
 
 /// Register the native messaging host so the browser extension can reach us.
@@ -137,6 +134,7 @@ fn version() -> String {
 
 fn main() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_opener::init())
         .invoke_handler(tauri::generate_handler![
             list,
             add,

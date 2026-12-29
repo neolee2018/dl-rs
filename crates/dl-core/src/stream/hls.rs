@@ -62,7 +62,8 @@ pub enum Playlist {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct MediaPlaylist {
-    pub init: Option<Segment>,
+    /// every distinct EXT-X-MAP in order; segments point into this list
+    pub inits: Vec<Segment>,
     pub segments: Vec<Segment>,
     pub ended: bool,
     pub target_duration: f64,
@@ -140,7 +141,8 @@ fn parse_iv(s: &str) -> Result<[u8; 16]> {
 
 pub fn parse_media(text: &str, base: &Url) -> Result<MediaPlaylist> {
     let mut segs = vec![];
-    let mut init = None;
+    let mut inits: Vec<Segment> = vec![];
+    let mut cur_init: Option<usize> = None;
     let mut key: Option<Key> = None;
     let mut seq: u64 = 0;
     let mut media_sequence = 0;
@@ -175,12 +177,25 @@ pub fn parse_media(text: &str, base: &Url) -> Result<MediaPlaylist> {
         } else if let Some(v) = line.strip_prefix("#EXT-X-MAP:") {
             let a = attrs(v);
             let uri = get(&a, "URI").context("EXT-X-MAP without URI")?;
-            init = Some(Segment {
+            let m = Segment {
                 url: base.join(uri)?,
                 range: get(&a, "BYTERANGE").and_then(|r| parse_byterange(r, 0)),
                 key: key.clone(),
                 seq: 0,
-            });
+                init: None,
+            };
+            cur_init = Some(
+                match inits
+                    .iter()
+                    .position(|x| x.url == m.url && x.range == m.range)
+                {
+                    Some(i) => i,
+                    None => {
+                        inits.push(m);
+                        inits.len() - 1
+                    }
+                },
+            );
         } else if line == "#EXT-X-ENDLIST" {
             ended = true;
         } else if !line.starts_with('#') && in_segment {
@@ -192,13 +207,14 @@ pub fn parse_media(text: &str, base: &Url) -> Result<MediaPlaylist> {
                 range: range.take(),
                 key: key.clone(),
                 seq,
+                init: cur_init,
             });
             seq += 1;
             in_segment = false;
         }
     }
     Ok(MediaPlaylist {
-        init,
+        inits,
         segments: segs,
         ended,
         target_duration: target,
@@ -208,7 +224,7 @@ pub fn parse_media(text: &str, base: &Url) -> Result<MediaPlaylist> {
 
 /// Extension the assembled track should get.
 pub fn track_ext(p: &MediaPlaylist) -> &'static str {
-    if p.init.is_some() {
+    if !p.inits.is_empty() {
         return "mp4";
     }
     let path = p
@@ -243,7 +259,7 @@ pub fn to_track(name: &'static str, p: &MediaPlaylist) -> Track {
     Track {
         name,
         ext: track_ext(p),
-        init: p.init.clone(),
+        inits: p.inits.clone(),
         segments: p.segments.clone(),
     }
 }
@@ -292,7 +308,8 @@ mod tests {
                  #EXT-X-KEY:METHOD=NONE\n#EXTINF:2.0,\nlast.m4s\n#EXT-X-ENDLIST\n";
         let p = parse_media(t, &base()).unwrap();
         assert!(p.ended);
-        assert_eq!(p.init.as_ref().unwrap().range, Some((0, 720)));
+        assert_eq!(p.inits[0].range, Some((0, 720)));
+        assert!(p.segments.iter().all(|s| s.init == Some(0)));
         assert_eq!(p.segments.len(), 3);
         assert_eq!(p.segments[0].range, Some((720, 1000)));
         assert_eq!(
@@ -304,6 +321,16 @@ mod tests {
         assert_eq!(p.segments[0].key.as_ref().unwrap().iv.unwrap()[15], 10);
         assert!(p.segments[2].key.is_none());
         assert_eq!(track_ext(&p), "mp4");
+    }
+
+    #[test]
+    fn init_switch_mid_playlist() {
+        let t = "#EXTM3U\n#EXT-X-MAP:URI=\"a.mp4\"\n#EXTINF:4,\n1.m4s\n#EXT-X-DISCONTINUITY\n\
+                 #EXT-X-MAP:URI=\"ad.mp4\"\n#EXTINF:4,\nad1.m4s\n#EXT-X-DISCONTINUITY\n#EXT-X-MAP:URI=\"a.mp4\"\n#EXTINF:4,\n2.m4s\n";
+        let p = parse_media(t, &base()).unwrap();
+        assert_eq!(p.inits.len(), 2);
+        let idx: Vec<_> = p.segments.iter().map(|s| s.init).collect();
+        assert_eq!(idx, [Some(0), Some(1), Some(0)]);
     }
 
     #[test]

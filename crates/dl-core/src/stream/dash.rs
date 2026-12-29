@@ -130,51 +130,85 @@ pub fn parse(text: &str, manifest: &Url) -> Result<Vec<Track>> {
     {
         bail!("this stream is DRM protected and cannot be downloaded");
     }
-    let period = child(mpd, "Period").context("MPD has no Period")?;
-    let duration = period
-        .attribute("duration")
-        .or(mpd.attribute("mediaPresentationDuration"))
-        .and_then(parse_duration)
-        .unwrap_or(0.0);
-
-    let mut best_video: Option<(u64, Node, Node)> = None;
-    let mut best_audio: Option<(u64, Node, Node)> = None;
-    for set in children(period, "AdaptationSet") {
-        for rep in children(set, "Representation") {
-            let bw: u64 = rep
-                .attribute("bandwidth")
-                .and_then(|b| b.parse().ok())
-                .unwrap_or(0);
-            let mime = mime_of(rep, set);
-            let slot = if mime.starts_with("video/") {
-                &mut best_video
-            } else if mime.starts_with("audio/") {
-                &mut best_audio
-            } else {
-                continue;
-            };
-            if slot.as_ref().is_none_or(|(b, _, _)| bw > *b) {
-                *slot = Some((bw, set, rep));
+    let periods: Vec<Node> = children(mpd, "Period").collect();
+    if periods.is_empty() {
+        bail!("MPD has no Period");
+    }
+    let total = mpd
+        .attribute("mediaPresentationDuration")
+        .and_then(parse_duration);
+    // each period's length: its duration, else up to the next start, else to the end
+    let starts: Vec<f64> = periods
+        .iter()
+        .map(|p| p.attribute("start").and_then(parse_duration).unwrap_or(0.0))
+        .collect();
+    let mut video: Option<Track> = None;
+    let mut audio: Option<Track> = None;
+    for (i, period) in periods.iter().enumerate() {
+        let duration = period
+            .attribute("duration")
+            .and_then(parse_duration)
+            .or_else(|| starts.get(i + 1).map(|n| n - starts[i]))
+            .or_else(|| total.map(|t| t - starts[i]))
+            .unwrap_or(0.0);
+        let mut best_video: Option<(u64, Node, Node)> = None;
+        let mut best_audio: Option<(u64, Node, Node)> = None;
+        for set in children(*period, "AdaptationSet") {
+            for rep in children(set, "Representation") {
+                let bw: u64 = rep
+                    .attribute("bandwidth")
+                    .and_then(|b| b.parse().ok())
+                    .unwrap_or(0);
+                let mime = mime_of(rep, set);
+                let slot = if mime.starts_with("video/") {
+                    &mut best_video
+                } else if mime.starts_with("audio/") {
+                    &mut best_audio
+                } else {
+                    continue;
+                };
+                if slot.as_ref().is_none_or(|(b, _, _)| bw > *b) {
+                    *slot = Some((bw, set, rep));
+                }
             }
         }
-    }
-    let mut tracks = vec![];
-    for (name, pick) in [("video", best_video), ("audio", best_audio)] {
-        if let Some((bw, set, rep)) = pick {
+        for (name, pick, acc) in [
+            ("video", best_video, &mut video),
+            ("audio", best_audio, &mut audio),
+        ] {
+            let Some((bw, set, rep)) = pick else { continue };
             let ext = match (name, mime_of(rep, set).contains("webm")) {
                 (_, true) => "webm",
                 ("video", false) => "mp4",
                 _ => "m4a",
             };
-            let (init, segments) = segments_for(rep, set, bw, duration, manifest)?;
-            tracks.push(Track {
+            let (init, mut segments) = segments_for(rep, set, bw, duration, manifest)?;
+            let t = acc.get_or_insert_with(|| Track {
                 name,
                 ext,
-                init,
-                segments,
+                inits: vec![],
+                segments: vec![],
             });
+            if let Some(init) = init {
+                let idx = match t
+                    .inits
+                    .iter()
+                    .position(|x| x.url == init.url && x.range == init.range)
+                {
+                    Some(i) => i,
+                    None => {
+                        t.inits.push(init);
+                        t.inits.len() - 1
+                    }
+                };
+                for s in &mut segments {
+                    s.init = Some(idx);
+                }
+            }
+            t.segments.extend(segments);
         }
     }
+    let tracks: Vec<Track> = [video, audio].into_iter().flatten().collect();
     if tracks.is_empty() {
         bail!("no audio or video representation found");
     }
@@ -187,6 +221,7 @@ fn seg(url: Url, range: Option<(u64, u64)>, seq: u64) -> Segment {
         range,
         key: None,
         seq,
+        init: None,
     }
 }
 
@@ -225,9 +260,12 @@ fn segments_for(
             .map(|u| seg(u, None, 0));
         let mut segs = vec![];
         if let Some(tl) = templates.iter().find_map(|t| child(*t, "SegmentTimeline")) {
-            let mut time = 0u64;
             let mut number = start;
-            let end_time = (duration * timescale as f64) as u64;
+            let pto: u64 = attr_chain(&templates, "presentationTimeOffset")
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(0);
+            let end_time = pto + (duration * timescale as f64) as u64;
+            let mut time = pto;
             let ss: Vec<Node> = children(tl, "S").collect();
             for (i, s) in ss.iter().enumerate() {
                 if let Some(t) = s.attribute("t").and_then(|v| v.parse().ok()) {
@@ -269,10 +307,13 @@ fn segments_for(
             if duration <= 0.0 {
                 bail!("MPD duration unknown; cannot count segments");
             }
+            let pto: u64 = attr_chain(&templates, "presentationTimeOffset")
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(0);
             let count = ((duration * timescale as f64) / d as f64).ceil() as u64;
             for n in start..start + count {
                 segs.push(seg(
-                    base.join(&fill(media, id, bw, n, (n - start) * d))?,
+                    base.join(&fill(media, id, bw, n, pto + (n - start) * d))?,
                     None,
                     n,
                 ));
@@ -362,7 +403,7 @@ mod tests {
         assert_eq!(t.len(), 2);
         let v = &t[0];
         assert_eq!(
-            v.init.as_ref().unwrap().url.as_str(),
+            v.inits[0].url.as_str(),
             "https://x.com/v/media/v720/init.mp4"
         );
         assert_eq!(v.segments.len(), 3, "10 s / 4 s = 3 segments");
@@ -378,6 +419,39 @@ mod tests {
             .map(|s| s.url.path().rsplit('/').next().unwrap().to_string())
             .collect();
         assert_eq!(times, ["0.m4s", "96000.m4s", "192000.m4s", "288000.m4s"]);
+    }
+
+    #[test]
+    fn multi_period_and_pto() {
+        let m = r#"<MPD type="static" mediaPresentationDuration="PT12S">
+ <Period id="p1" start="PT0S"><AdaptationSet mimeType="video/mp4">
+   <SegmentTemplate timescale="10" duration="20" presentationTimeOffset="1000" initialization="p1/init.mp4" media="p1/$Time$.m4s"/>
+   <Representation id="v" bandwidth="1"/></AdaptationSet></Period>
+ <Period id="p2" start="PT8S"><AdaptationSet mimeType="video/mp4">
+   <SegmentTemplate timescale="1" duration="2" initialization="p2/init.mp4" media="p2/$Number$.m4s"/>
+   <Representation id="v" bandwidth="1"/></AdaptationSet></Period>
+</MPD>"#;
+        let t = parse(m, &Url::parse("https://x.com/a.mpd").unwrap()).unwrap();
+        let v = &t[0];
+        assert_eq!(v.inits.len(), 2);
+        let names: Vec<_> = v
+            .segments
+            .iter()
+            .map(|s| s.url.path().trim_start_matches('/').to_string())
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "p1/1000.m4s",
+                "p1/1020.m4s",
+                "p1/1040.m4s",
+                "p1/1060.m4s",
+                "p2/1.m4s",
+                "p2/2.m4s"
+            ]
+        );
+        assert_eq!(v.segments[0].init, Some(0));
+        assert_eq!(v.segments[5].init, Some(1));
     }
 
     #[test]

@@ -16,6 +16,7 @@ impl Job {
     pub fn new(o: DownloadOptions, kind: Option<&str>) -> Result<Self> {
         let stream = match kind {
             Some("file") => None,
+            Some("auto") | Some("") => StreamKind::detect(&o.url),
             Some(k) => StreamKind::from_name(k).or_else(|| StreamKind::detect(&o.url)),
             None => StreamKind::detect(&o.url),
         };

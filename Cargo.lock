@@ -397,7 +397,7 @@ dependencies = [
 
 [[package]]
 name = "dl-cli"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "anyhow",
  "clap",
@@ -412,7 +412,7 @@ dependencies = [
 
 [[package]]
 name = "dl-core"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "aes",
  "anyhow",
@@ -437,7 +437,7 @@ dependencies = [
 
 [[package]]
 name = "dl-daemon"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "anyhow",
  "axum",
@@ -453,7 +453,7 @@ dependencies = [
 
 [[package]]
 name = "dl-ipc"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "anyhow",
  "serde",
@@ -462,7 +462,7 @@ dependencies = [
 
 [[package]]
 name = "dl-nmhost"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "anyhow",
  "dl-ipc",

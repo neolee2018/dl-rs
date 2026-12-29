@@ -72,6 +72,10 @@ struct Reply {
     ok: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     version: Option<&'static str>,
+    /// version of the running daemon, when one is running; an older daemon
+    /// keeps serving after an upgrade until it is stopped
+    #[serde(skip_serializing_if = "Option::is_none")]
+    daemon: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     error: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -162,7 +166,9 @@ fn handle(req: Request) -> Result<Reply> {
     match req {
         Request::Ping => Ok(Reply {
             ok: true,
+            // the version this binary was built with (workspace version)
             version: Some(env!("CARGO_PKG_VERSION")),
+            daemon: daemon_version(&dir),
             ..Default::default()
         }),
         Request::Download(d) => {
@@ -189,13 +195,10 @@ fn handle(req: Request) -> Result<Reply> {
         Request::Clear => forward(Q::Clear),
         Request::Reveal { id } => {
             let r = dl_ipc::call(&dir, &Q::List)?;
-            let file = r
-                .tasks
-                .unwrap_or_default()
-                .into_iter()
-                .find(|t| t.id == id && t.status == dl_ipc::Status::Done)
-                .and_then(|t| t.file)
-                .context("not a finished download")?;
+            if !r.ok {
+                bail!(r.error.unwrap_or_else(|| "daemon refused the list".into()));
+            }
+            let file = revealable(&r.tasks.unwrap_or_default(), id)?;
             reveal(Path::new(&file))?;
             Ok(Reply {
                 ok: true,
@@ -205,8 +208,45 @@ fn handle(req: Request) -> Result<Reply> {
     }
 }
 
-/// Open the folder with the file selected. The path comes from the queue,
-/// not from the page, and no shell is involved.
+fn daemon_version(dir: &Path) -> Option<String> {
+    let ep = dl_ipc::read_endpoint(dir)?;
+    dl_ipc::call_endpoint(
+        &ep,
+        &dl_ipc::Request::Ping,
+        std::time::Duration::from_millis(800),
+    )
+    .ok()
+    .filter(|r| r.ok)
+    .and_then(|r| r.version)
+}
+
+/// The file of a finished task in the daemon's queue. Only these are ever
+/// revealed: the path comes from the queue, never from the page (v0.4.1).
+fn revealable(tasks: &[dl_ipc::TaskInfo], id: u64) -> Result<String> {
+    tasks
+        .iter()
+        .find(|t| t.id == id && t.status == dl_ipc::Status::Done)
+        .and_then(|t| t.file.clone())
+        .filter(|f| !f.is_empty())
+        .context("not a finished download")
+}
+
+/// Arguments for `explorer.exe` to open the folder with `path` selected:
+/// `/select,` and the path as two separate arguments, never through cmd.
+/// Explorer does not understand `/` separators or the verbatim (`\\?\`)
+/// prefix, so both are normalised.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn explorer_args(path: &str) -> Vec<String> {
+    let p = path.replace('/', "\\");
+    let p = if let Some(unc) = p.strip_prefix("\\\\?\\UNC\\") {
+        format!("\\\\{unc}")
+    } else {
+        p.strip_prefix("\\\\?\\").map(str::to_owned).unwrap_or(p)
+    };
+    vec!["/select,".to_string(), p]
+}
+
+/// Open the folder with the file selected. No shell is involved.
 fn reveal(file: &Path) -> Result<()> {
     if !file.is_file() {
         bail!("file no longer exists: {}", file.display());
@@ -214,15 +254,38 @@ fn reveal(file: &Path) -> Result<()> {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        // explorer wants `/select,"path"` as one token; Windows paths cannot
-        // contain a double quote, so the quoting cannot be broken
-        let p = file.to_string_lossy();
-        if p.contains('"') {
+        const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
+        let file = std::path::absolute(file).unwrap_or_else(|_| file.to_path_buf());
+        // the real explorer, not whatever "explorer.exe" is on PATH
+        let exe = std::env::var_os("SystemRoot")
+            .map(|r| PathBuf::from(r).join("explorer.exe"))
+            .filter(|p| p.is_file())
+            .unwrap_or_else(|| PathBuf::from("explorer.exe"));
+        let args = explorer_args(&file.to_string_lossy());
+        let path = &args[1];
+        // Windows paths cannot contain a double quote, so quoting the path
+        // token ourselves cannot be broken; it keeps a comma in a file name
+        // from being read as an explorer option separator
+        if path.contains('"') {
             bail!("bad path");
         }
-        Command::new("explorer.exe")
-            .raw_arg(format!("/select,\"{p}\""))
-            .spawn()?;
+        let build = || {
+            let mut c = Command::new(&exe);
+            c.arg(&args[0]).raw_arg(format!("\"{path}\""));
+            c
+        };
+        // Chrome runs native hosts in a job object and ends the host right
+        // after its reply; explorer must break away from that job or it can
+        // be killed before it hands the request to the running shell
+        if build()
+            .creation_flags(CREATE_BREAKAWAY_FROM_JOB)
+            .spawn()
+            .is_err()
+        {
+            build()
+                .spawn()
+                .with_context(|| format!("could not start {}", exe.display()))?;
+        }
     }
     #[cfg(target_os = "macos")]
     {
@@ -493,6 +556,73 @@ mod tests {
         assert_eq!(get("x-token"), ["t"]);
         assert_eq!(get("cookie"), ["a=1"], "cookies only from the jar");
         assert!(get("host").is_empty() && get("x-bad").is_empty());
+    }
+
+    fn task(id: u64, status: dl_ipc::Status, file: Option<&str>) -> dl_ipc::TaskInfo {
+        dl_ipc::TaskInfo {
+            id,
+            url: "https://x/a.mp4".into(),
+            status,
+            file: file.map(Into::into),
+            total: Some(1),
+            downloaded: 1,
+            speed: 0,
+            connections: 0,
+            error: None,
+            created: 0,
+            kind: None,
+            avg_speed: 0,
+            max_speed: 0,
+            active_secs: 0,
+        }
+    }
+
+    #[test]
+    fn reveal_only_finished_known_files() {
+        use dl_ipc::Status::*;
+        let tasks = [
+            task(1, Done, Some("C:\\dl\\a.mp4")),
+            task(2, Running, Some("C:\\dl\\b.mp4")),
+            task(3, Done, None),
+            task(4, Done, Some("")),
+        ];
+        assert_eq!(revealable(&tasks, 1).unwrap(), "C:\\dl\\a.mp4");
+        assert!(revealable(&tasks, 2).is_err(), "running task");
+        assert!(revealable(&tasks, 3).is_err(), "no file");
+        assert!(revealable(&tasks, 4).is_err(), "empty path");
+        assert!(revealable(&tasks, 9).is_err(), "unknown id");
+    }
+
+    #[test]
+    fn reveal_request_parses() {
+        let r: Request = serde_json::from_str(r#"{"action":"reveal","id":7}"#).unwrap();
+        assert!(matches!(r, Request::Reveal { id: 7 }));
+    }
+
+    #[test]
+    fn explorer_gets_select_and_path_as_separate_args() {
+        let long = "C:\\Users\\a b\\Downloads\\FC2-PPV-5029783 — Sakura, part 2 (1080p).mp4";
+        assert_eq!(explorer_args(long), ["/select,", long]);
+        assert_eq!(
+            explorer_args("C:/Users/a/Downloads/x.mp4"),
+            ["/select,", "C:\\Users\\a\\Downloads\\x.mp4"]
+        );
+        assert_eq!(
+            explorer_args("\\\\?\\C:\\dl\\x.mp4"),
+            ["/select,", "C:\\dl\\x.mp4"]
+        );
+        assert_eq!(
+            explorer_args("\\\\?\\UNC\\nas\\share\\x.mp4"),
+            ["/select,", "\\\\nas\\share\\x.mp4"]
+        );
+    }
+
+    #[test]
+    fn ping_reports_host_version() {
+        let r = handle(Request::Ping).unwrap();
+        let v = serde_json::to_value(&r).unwrap();
+        assert_eq!(v["ok"], true);
+        assert_eq!(v["version"], env!("CARGO_PKG_VERSION"));
     }
 
     #[test]

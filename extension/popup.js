@@ -1,21 +1,25 @@
 import { humanSize, extOf, hlsEstimate, dashEstimate, clock } from "./media.js";
+import { baseName, shortName, statusLine, percent, versionInfo, actionError, showAllLabel } from "./ui.js";
 
 const $ = (id) => document.getElementById(id);
 const send = (msg) => chrome.runtime.sendMessage(msg);
 
 const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
 
+// extension version from the manifest, host (and daemon) version from the
+// native host itself, so a stale install shows up instead of hiding
 send({ type: "ping" }).then((r) => {
-  $("host").textContent = r.ok ? `host v${r.version}` : "host not installed";
-  $("host").className = r.ok ? "ok" : "bad";
-  if (!r.ok) $("host").title = r.error || "";
+  const v = versionInfo(chrome.runtime.getManifest().version, r);
+  $("host").textContent = v.text;
+  $("host").title = v.title;
+  $("host").className = v.warn ? "bad" : "ok";
 });
 
 send({ type: "settings" }).then((s) => {
   $("takeover").checked = s.takeover;
-  $("notify").checked = s.notify !== false;
+  $("notify-done").checked = s.notifyDone !== false;
 });
-$("notify").onchange = (e) => send({ type: "settings", set: { notify: e.target.checked } });
+$("notify-done").onchange = (e) => send({ type: "settings", set: { notifyDone: e.target.checked } });
 $("takeover").onchange = (e) => send({ type: "settings", set: { takeover: e.target.checked } });
 
 // let the parser (yt-dlp or the built-in one) find the video on this page
@@ -92,68 +96,89 @@ async function estimate(it) {
 
 // ---------------------------------------------------------------- queue
 const q = $("queue");
-const pct = (t) => (t.total ? Math.min(100, (t.downloaded * 100) / t.total) : 0);
-const base = (p) => (p || "").split(/[\\/]/).pop();
+const rows = new Map(); // task id -> { sig, li }
 
-function button(label, fn) {
+function button(label, title, fn) {
   const b = document.createElement("button");
   b.className = "ghost";
   b.textContent = label;
+  b.title = title;
   b.onclick = fn;
   return b;
 }
 
+function row(t) {
+  const li = document.createElement("li");
+  const meta = document.createElement("div");
+  meta.className = "meta";
+  const title = document.createElement("div");
+  title.className = "kind";
+  const full = baseName(t.file) || t.url;
+  title.textContent = shortName(full);
+  title.title = full;
+  const sub = document.createElement("div");
+  sub.className = "sub";
+  sub.textContent = statusLine(t);
+  sub.title = t.error || sub.textContent;
+  const bar = document.createElement("div");
+  bar.className = `bar ${t.status}`;
+  bar.innerHTML = "<i></i>";
+  bar.firstChild.style.width = `${percent(t)}%`;
+  meta.append(title, sub, bar);
+  li.append(meta);
+  if (t.status === "running" || t.status === "queued") li.append(button("Pause", "Pause", () => act("pause", t.id)));
+  if (t.status === "paused" || t.status === "failed") li.append(button("Resume", "Resume", () => act("resume", t.id)));
+  if (t.status === "done" && t.file) li.append(button("📁", "Show in folder", () => act("reveal", t.id)));
+  li.append(button("✕", "Remove from the list (the file stays on disk)", () => act("remove", t.id)));
+  return li;
+}
+
 async function refresh() {
   const r = await send({ type: "queue", action: "list" });
-  q.textContent = "";
   const tasks = (r.tasks || []).slice().reverse();
   if (!r.ok || !tasks.length) {
+    rows.clear();
+    q.textContent = "";
     const d = document.createElement("div");
     d.className = "empty";
     d.textContent = r.ok ? "Nothing in the queue." : "Queue unavailable: " + (r.error || "");
     q.append(d);
     return;
   }
-  for (const t of tasks.slice(0, 20)) {
-    const li = document.createElement("li");
-    const meta = document.createElement("div");
-    meta.className = "meta";
-    const title = document.createElement("div");
-    title.className = "kind";
-    title.textContent = base(t.file) || t.url;
-    const sub = document.createElement("div");
-    sub.className = "sub";
-    const speed = t.speed ? ` · ${humanSize(t.speed)}/s` : "";
-    if (t.status === "done") {
-      const stats = t.avg_speed ? ` · avg ${humanSize(t.avg_speed)}/s · max ${humanSize(t.max_speed)}/s` : "";
-      sub.textContent = `done · ${humanSize(t.total || t.downloaded)}${stats}`;
-      sub.title = sub.textContent;
-    } else {
-      sub.textContent = `${t.status} · ${humanSize(t.downloaded)}${t.total ? " / " + humanSize(t.total) : ""}${speed}${t.error ? " · " + t.error : ""}`;
-      sub.title = t.error || "";
+  // update rows in place: rebuilding the list every second would reset the
+  // scroll position and close tooltips
+  q.querySelector(".empty")?.remove();
+  const seen = new Set();
+  let prev = null;
+  for (const t of tasks.slice(0, 200)) {
+    seen.add(t.id);
+    const sig = JSON.stringify([t.status, t.file, t.url, t.total, t.downloaded, t.speed, t.error, t.avg_speed, t.max_speed]);
+    let e = rows.get(t.id);
+    if (!e || e.sig !== sig) {
+      const li = row(t);
+      if (e) e.li.replaceWith(li);
+      e = { sig, li };
+      rows.set(t.id, e);
     }
-    const bar = document.createElement("div");
-    bar.className = `bar ${t.status}`;
-    bar.innerHTML = "<i></i>";
-    bar.firstChild.style.width = `${t.status === "done" ? 100 : pct(t)}%`;
-    meta.append(title, sub, bar);
-    li.append(meta);
-    if (t.status === "running" || t.status === "queued") li.append(button("Pause", () => act("pause", t.id)));
-    if (t.status === "paused" || t.status === "failed") li.append(button("Resume", () => act("resume", t.id)));
-    if (t.status === "done" && t.file) {
-      const f = button("📁", () => act("reveal", t.id));
-      f.title = "Show in folder";
-      li.append(f);
+    const want = prev ? prev.nextSibling : q.firstChild;
+    if (want !== e.li) q.insertBefore(e.li, want);
+    prev = e.li;
+  }
+  for (const [id, e] of rows) {
+    if (!seen.has(id)) {
+      e.li.remove();
+      rows.delete(id);
     }
-    li.append(button("✕", () => act("remove", t.id)));
-    q.append(li);
   }
 }
 
 $("clear-all").onclick = () => act("clear");
+$("show-all").textContent = showAllLabel(navigator.language);
+$("show-all").onclick = () => chrome.tabs.create({ url: chrome.runtime.getURL("tasks.html") });
 
 async function act(action, id) {
-  await send({ type: "queue", action, id });
+  const r = await send({ type: "queue", action, id });
+  $("msg").textContent = r && r.ok ? "" : actionError(action, r);
   refresh();
 }
 

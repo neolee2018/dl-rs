@@ -1,6 +1,8 @@
 @echo off
 rem Register the native messaging host for Chrome / Edge / Brave / Firefox.
 cd /d "%~dp0"
+rem stop a daemon left running by an older version; it restarts on demand
+dl.exe stop >nul 2>&1
 dl-nmhost.exe install
 if errorlevel 1 (
   echo Install failed.

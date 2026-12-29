@@ -3,30 +3,46 @@
 <head>
 <meta charset="utf-8">
 <style>
-  body { font: 13px system-ui, sans-serif; width: 380px; margin: 0; color: #111; }
-  header { display: flex; align-items: center; justify-content: space-between; padding: 10px 12px; border-bottom: 1px solid #e5e7eb; }
+  /* Fixed row heights so the lists can be capped exactly (Chrome popups are at most 800×600).
+     Queue row: 8 px padding + 18 px name + 16 px status + 4+4 px bar + 8 px padding = 58 px,
+     1 px separator between rows; 5 rows = 5 × 58 + 4 × 1 = 294 px, more rows scroll inside the list.
+     Sniffed row: 8 + 18 + 16 + 8 = 50 px; 2 rows = 2 × 50 + 1 = 101 px.
+     Whole popup: header 40 + page bar 36 + heading 24 + 101 + heading 28 + 294 + footer 36 = 559 px ≤ 600. */
+  :root { --row-h: 58px; --sniff-h: 50px; --sep: 1px; --rows: 5; --sniff-rows: 2; }
+  body { font: 13px system-ui, sans-serif; width: 400px; margin: 0; color: #111; }
+  header { display: flex; align-items: center; justify-content: space-between; gap: 8px; height: 40px; box-sizing: border-box; padding: 0 12px; border-bottom: 1px solid #e5e7eb; }
   header b { font-size: 14px; }
-  #host { font-size: 11px; color: #6b7280; }
+  #host { font-size: 11px; color: #6b7280; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: default; }
   #host.ok { color: #16a34a; }
-  #host.bad { color: #dc2626; }
-  ul { list-style: none; margin: 0; padding: 0; max-height: 360px; overflow: auto; }
-  li { display: flex; gap: 8px; align-items: center; padding: 8px 12px; border-bottom: 1px solid #f3f4f6; }
+  #host.bad { color: #b45309; font-weight: 600; }
+  ul { list-style: none; margin: 0; padding: 0; overflow-y: auto; overflow-x: hidden; }
+  li { display: flex; gap: 8px; align-items: center; padding: 8px 12px; overflow: hidden; }
+  li + li { border-top: var(--sep) solid #e5e7eb; }
+  #list { max-height: calc(var(--sniff-h) * var(--sniff-rows) + var(--sep) * (var(--sniff-rows) - 1)); }
+  #list li { height: calc(var(--sniff-h) - 16px); }
+  #queue { max-height: calc(var(--row-h) * var(--rows) + var(--sep) * (var(--rows) - 1)); }
+  #queue li { height: calc(var(--row-h) - 16px); }
   .meta { flex: 1; min-width: 0; }
-  .kind { font-weight: 600; }
-  .sub { color: #6b7280; font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .kind { font-weight: 600; height: 18px; line-height: 18px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .sub { color: #6b7280; font-size: 11px; height: 16px; line-height: 16px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   button { border: 0; background: #2563eb; color: #fff; border-radius: 6px; padding: 5px 10px; cursor: pointer; }
   button:disabled { background: #9ca3af; cursor: default; }
   .empty { padding: 16px 12px; color: #6b7280; }
-  .pagebar { display: flex; gap: 8px; align-items: center; padding: 8px 12px 0; }
-  h2 { font-size: 11px; text-transform: uppercase; letter-spacing: .04em; color: #6b7280; margin: 0; padding: 8px 12px 4px; }
+  .pagebar { display: flex; gap: 8px; align-items: center; height: 36px; box-sizing: border-box; padding: 8px 12px 0; }
+  .pagebar .sub { height: auto; }
+  h2 { font-size: 11px; text-transform: uppercase; letter-spacing: .04em; color: #6b7280; margin: 0; padding: 8px 12px 4px; height: 24px; box-sizing: border-box; }
   .bar { height: 4px; background: #e5e7eb; border-radius: 2px; margin-top: 4px; overflow: hidden; }
   .bar > i { display: block; height: 100%; background: #2563eb; }
   .bar.done > i { background: #16a34a; }
   .bar.failed > i { background: #dc2626; }
   button.ghost { background: transparent; color: #374151; padding: 3px 6px; }
-  .qhead { display: flex; justify-content: space-between; align-items: center; }
+  button.ghost:hover { background: #f3f4f6; }
+  .qhead { display: flex; justify-content: space-between; align-items: center; height: 28px; padding-top: 4px; }
+  .qhead span { display: flex; gap: 2px; }
   .qhead button { font-size: 11px; text-transform: none; letter-spacing: 0; }
-  footer { padding: 8px 12px; display: flex; gap: 12px; align-items: center; font-size: 12px; }
+  #msg { color: #b91c1c; font-size: 11px; padding: 0 12px; }
+  #msg:empty { display: none; }
+  footer { height: 36px; box-sizing: border-box; padding: 0 12px; display: flex; gap: 12px; align-items: center; font-size: 12px; border-top: 1px solid #e5e7eb; white-space: nowrap; }
 </style>
 </head>
 <body>
@@ -34,11 +50,12 @@
   <div class="pagebar"><button id="page-dl">Download this page's video</button><span id="page-msg" class="sub"></span></div>
   <h2>On this page</h2>
   <ul id="list"></ul>
-  <h2 class="qhead">Downloads <button id="clear-all" class="ghost" title="Remove finished and failed downloads from the list (files stay on disk)">Clear history</button></h2>
+  <h2 class="qhead">Downloads <span><button id="show-all" class="ghost" title="显示全部任务 / Show all tasks">Show all tasks</button><button id="clear-all" class="ghost" title="Remove finished and failed downloads from the list (files stay on disk)">Clear history</button></span></h2>
+  <div id="msg" role="status"></div>
   <ul id="queue"></ul>
   <footer>
     <label><input type="checkbox" id="takeover"> Take over browser downloads</label>
-    <label><input type="checkbox" id="notify"> Notify when media is found</label>
+    <label title="Notify when downloads finish or fail. Media found on a page only shows in the badge and the list above, never as a notification."><input type="checkbox" id="notify-done"> Notify when done or failed</label>
   </footer>
   <script type="module" src="popup.js"></script>
 </body>

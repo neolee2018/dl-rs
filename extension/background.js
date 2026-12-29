@@ -1,17 +1,30 @@
 // dl-rs extension service worker.
 //  1. takes over browser downloads and hands them to dl via Native Messaging
 //  2. sniffs media responses per tab (video/audio files, HLS/DASH manifests,
-//     YouTube googlevideo streams) and lists them in the popup
+//     YouTube googlevideo streams) and lists them in the popup (badge only,
+//     no notification)
+//  3. notifies when a queue task finishes or fails (notify.js)
 
-import { classify, replayable, extOf, humanSize } from "./media.js";
+import { classify, replayable } from "./media.js";
+import { STATE_KEY, diffTasks, hasActive, migrateSettings, notificationsFor, clickAction } from "./notify.js";
 
 const HOST = "com.neolee.dl";
-const DEFAULTS = { takeover: true, notify: true, minTakeover: 1024 * 1024, connections: 8, minMedia: 512 * 1024 };
+const DEFAULTS = { takeover: true, notifyDone: true, minTakeover: 1024 * 1024, connections: 8, minMedia: 512 * 1024 };
 const methods = new Map(); // requestId -> method
 const sent = new Map(); // requestId -> request headers worth replaying
 const bypass = new Set(); // URLs the user wants the browser to handle
 
+let migrated = null;
 async function settings() {
+  // v0.6.0 "notify" (media found) -> v0.6.1 "notifyDone" (finished/failed)
+  migrated ??= (async () => {
+    const m = migrateSettings(await chrome.storage.local.get(["notify", "notifyDone"]));
+    if (m) {
+      if (Object.keys(m.set).length) await chrome.storage.local.set(m.set);
+      await chrome.storage.local.remove(m.remove);
+    }
+  })().catch(() => {});
+  await migrated;
   return { ...DEFAULTS, ...(await chrome.storage.local.get(Object.keys(DEFAULTS))) };
 }
 
@@ -41,7 +54,7 @@ async function cookieHeader(url) {
 
 export async function sendToDl({ url, referrer, filename, kind, headers }) {
   const s = await settings();
-  return native({
+  const r = await native({
     action: "download",
     url,
     // "auto" lets the queue recognise .m3u8 / .mpd links as streams
@@ -53,6 +66,8 @@ export async function sendToDl({ url, referrer, filename, kind, headers }) {
     userAgent: navigator.userAgent,
     connections: s.connections,
   });
+  if (r.ok) watch();
+  return r;
 }
 
 // ------------------------------------------------------------ takeover
@@ -165,7 +180,6 @@ async function record(tabId, details) {
       if (item.headers) old.headers = item.headers;
     } else {
       list.push({ ...item, hits: 1, seen: Date.now() });
-      if (s.notify !== false) notifyFound(tabId, item);
     }
     await chrome.storage.session.set({ [k]: list });
     chrome.action.setBadgeText({ tabId, text: String(list.length) });
@@ -174,30 +188,63 @@ async function record(tabId, details) {
   return queue;
 }
 
-// a bubble when new media shows up, at most one per tab every 8 s
-const lastNote = new Map(); // tabId -> time
-async function notifyFound(tabId, item) {
-  const now = Date.now();
-  if (now - (lastNote.get(tabId) || 0) < 8000) return;
-  lastNote.set(tabId, now);
-  const tab = await chrome.tabs.get(tabId).catch(() => null);
-  const ext = extOf(item);
-  const what = [item.kind, ext && "." + ext, item.size ? humanSize(item.size) : ""].filter(Boolean).join(" · ");
-  chrome.notifications.create(`found:${tabId}:${now}`, {
-    type: "basic",
-    iconUrl: "icons/128.png",
-    title: "dl-rs found media",
-    message: what,
-    contextMessage: (tab && tab.title) || "",
-    priority: 0,
-  });
+// ------------------------------------------------------------ notifications
+// Sniffed media raises no notification (badge + popup list only). A bubble
+// appears when a download finishes or fails, once per task transition; the
+// last status of every task is kept in chrome.storage.local (notify.js).
+
+const ALARM = "dl-watch";
+let checking = Promise.resolve();
+let fastTimer = null;
+
+// compare a queue listing with the stored state and notify what changed;
+// serialised so the popup's polling and the watcher never race
+function checkTasks(tasks) {
+  checking = checking
+    .then(async () => {
+      const state = (await chrome.storage.local.get(STATE_KEY))[STATE_KEY];
+      const { notes, state: next } = diffTasks(tasks, state);
+      await chrome.storage.local.set({ [STATE_KEY]: next });
+      if (!notes.length || (await settings()).notifyDone === false) return;
+      for (const n of notificationsFor(notes, navigator.language)) chrome.notifications.create(n.id, n.options);
+    })
+    .catch((e) => console.warn("dl-rs: notify check failed", e));
+  return checking;
 }
-chrome.notifications.onClicked.addListener((id) => {
-  if (!id.startsWith("found:")) return;
-  const tabId = Number(id.split(":")[1]);
+
+// poll the queue while something is queued or running: every 4 s while the
+// worker is alive, plus a 30 s alarm that wakes it up again if it was stopped
+async function poll() {
+  clearTimeout(fastTimer);
+  fastTimer = null;
+  const r = await native({ action: "list" });
+  if (!r.ok) return; // host/daemon unavailable: keep the state, try later
+  await checkTasks(r.tasks || []);
+  if (hasActive(r.tasks)) {
+    fastTimer = setTimeout(poll, 4000);
+    chrome.alarms?.create(ALARM, { periodInMinutes: 0.5 });
+  } else {
+    chrome.alarms?.clear(ALARM);
+  }
+}
+function watch() {
+  if (!fastTimer) fastTimer = setTimeout(poll, 1500);
+}
+chrome.alarms?.onAlarm.addListener((a) => {
+  if (a.name === ALARM) poll();
+});
+chrome.runtime.onStartup.addListener(() => poll());
+poll(); // worker (re)start: catch up on anything that ended while it slept
+
+chrome.notifications.onClicked.addListener(async (id) => {
+  const act = clickAction(id);
+  if (!act) return;
   chrome.notifications.clear(id);
-  chrome.tabs.update(tabId, { active: true }).catch(() => {});
-  chrome.action.openPopup?.().catch(() => {});
+  if (act.reveal !== undefined) {
+    const r = await native({ action: "reveal", id: act.reveal });
+    if (r.ok) return;
+  }
+  chrome.tabs.create({ url: chrome.runtime.getURL("tasks.html") });
 });
 
 chrome.tabs.onUpdated.addListener((tabId, info) => {
@@ -221,7 +268,12 @@ chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
       reply(await native({ action: "ping" }));
     } else if (msg.type === "queue") {
       // list / pause / resume / remove / clear on the daemon
-      reply(await native({ action: msg.action, id: msg.id, delete: msg.delete }));
+      const r = await native({ action: msg.action, id: msg.id, delete: msg.delete });
+      if (msg.action === "list" && r.ok) {
+        checkTasks(r.tasks || []);
+        if (hasActive(r.tasks)) watch();
+      }
+      reply(r);
     } else if (msg.type === "settings") {
       if (msg.set) await chrome.storage.local.set(msg.set);
       reply(await settings());

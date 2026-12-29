@@ -27,6 +27,11 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.event.inputs.tag || github.ref }}
+      - name: tag matches the workspace version
+        shell: bash
+        run: |
+          v="$(grep -m1 '^version = ' Cargo.toml | cut -d'"' -f2)"
+          [ "${TAG#v}" = "$v" ] || { echo "tag $TAG does not match Cargo.toml version $v (run scripts/bump-version.sh)"; exit 1; }
       - uses: dtolnay/rust-toolchain@stable
         with: { targets: "${{ matrix.target }}" }
       - if: runner.os == 'Windows'

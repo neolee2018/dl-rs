@@ -408,8 +408,9 @@ async fn finished_tasks_report_average_and_peak_speed() {
         t0.avg_speed
     );
     assert!(
-        t0.max_speed >= t0.avg_speed / 2 && t0.max_speed < 6_000_000,
-        "max {}",
-        t0.max_speed
+        t0.max_speed >= t0.avg_speed && t0.max_speed < 6_000_000,
+        "peak {} must not be below avg {}",
+        t0.max_speed,
+        t0.avg_speed
     );
 }

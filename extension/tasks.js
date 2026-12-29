@@ -9,8 +9,9 @@ const body = $("rows");
 const rows = new Map(); // id -> { sig, tr }
 document.title = `dl-rs · ${showAllLabel(navigator.language)}`;
 
-send({ type: "ping" }).then((r) => {
-  const v = versionInfo(chrome.runtime.getManifest().version, r);
+const platform = chrome.runtime.getPlatformInfo().then((p) => p.os).catch(() => "win");
+send({ type: "ping" }).then(async (r) => {
+  const v = versionInfo(chrome.runtime.getManifest().version, r, await platform);
   $("host").textContent = v.text;
   $("host").title = v.title;
   $("host").className = v.warn ? "bad" : "";

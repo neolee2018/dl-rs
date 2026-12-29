@@ -714,7 +714,14 @@ fn build(cfg: &Config, rec: &Record) -> Result<DownloadOptions> {
         // known file from an earlier run: resume exactly that one
         o.output = Some(PathBuf::from(f));
     } else if let Some(name) = s.filename.as_deref().filter(|n| !n.is_empty()) {
-        let name = Path::new(name).file_name().context("bad file name")?;
+        // Every name a client supplies (extension, GUI, `dl add -o`) is
+        // made safe here, the one place they all pass: no path parts,
+        // no characters Windows refuses, and short enough that the
+        // engine's ".dlstate.tmp" / ".parts" suffixes still fit (a long
+        // page title used to fail with "os error 123" on Windows).
+        let name = dl_core::filename::sanitize(name);
+        let name = dl_core::filename::fit_to_dir(&o.dir, &name);
+        anyhow::ensure!(!name.is_empty(), "bad file name");
         o.output = Some(dl_core::filename::unique_path(&o.dir.join(name)));
     }
     o.connections = s

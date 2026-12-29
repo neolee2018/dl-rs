@@ -414,3 +414,45 @@ async fn finished_tasks_report_average_and_peak_speed() {
         t0.avg_speed
     );
 }
+
+/// A page title of ~300 characters (the popup sends `<title>.mp4`) used to
+/// reach the file system unchanged: "os error 123" on Windows, ENAMETOOLONG
+/// on Linux. The daemon now shortens it, keeps ".mp4", and both copies
+/// finish under distinct names.
+#[tokio::test]
+async fn very_long_filename_from_extension_is_shortened() {
+    let base = server().await;
+    let t = tmp();
+    let d = Daemon::load(cfg(&t)).unwrap();
+    let title = "【4K】超絶かわいい新人——初めての撮影会！[限定] Vol.2 😀 ".repeat(10);
+    let name = format!("{title}\t.mp4");
+    assert!(name.chars().count() >= 300);
+    for i in 0..2 {
+        d.add(NewTask {
+            filename: Some(name.clone()),
+            ..task(format!("{base}/f?size=150000&long={i}"))
+        })
+        .unwrap();
+    }
+    let l = wait_for(&d, |l| l.len() == 2 && all_done(l), 20).await;
+    let mut names = vec![];
+    for t in &l {
+        let p = PathBuf::from(t.file.as_ref().unwrap());
+        check(&p, 150_000);
+        let n = p.file_name().unwrap().to_string_lossy().into_owned();
+        assert!(n.ends_with(".mp4"), "{n}");
+        // the cap is in the file system's own unit: UTF-16 units on
+        // Windows, bytes elsewhere
+        if cfg!(windows) {
+            assert!(n.encode_utf16().count() <= 255 - ".dlstate.tmp".len());
+        } else {
+            assert!(n.len() <= 255 - ".dlstate.tmp".len(), "{} bytes", n.len());
+        }
+        assert!(!n.contains('\t'));
+        assert!(n.starts_with("【4K】超絶かわいい新人——初めての撮影会！[限定] Vol.2 😀"));
+        names.push(n);
+    }
+    names.sort();
+    names.dedup();
+    assert_eq!(names.len(), 2, "{names:?}");
+}

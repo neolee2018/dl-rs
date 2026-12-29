@@ -143,7 +143,27 @@ fn version() -> String {
     env!("CARGO_PKG_VERSION").to_string()
 }
 
+/// Point the browsers at this install's dl-nmhost when they still start
+/// one from an older install (an old portable folder, a copy the installer
+/// could not replace): the popup would otherwise keep showing the old host
+/// version. Does nothing when the registration is already ours.
+fn repair_browser_bridge() {
+    let host = sibling("dl-nmhost");
+    if !host.exists() {
+        return;
+    }
+    let mut c = Command::new(host);
+    c.args(["install", "--if-stale"]);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        c.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    let _ = c.output();
+}
+
 fn main() {
+    std::thread::spawn(repair_browser_bridge);
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())

@@ -14,6 +14,18 @@
 
 也可以用免安装版 `windows-x64-portable.zip`：解压后运行 `install.bat` 注册浏览器桥接，再运行 `dl-rs.exe`。
 
+### 弹窗显示"⚠ ext vX · host vY"（版本不一致）
+
+浏览器启动的仍是旧版本的 `dl-nmhost.exe`（注册表里的桥接还指向旧的免安装目录，或旧文件当时被占用没能替换）。鼠标悬停在这行上会显示旧 host 的路径和修复命令。手动修复：打开"命令提示符"，执行（安装版的默认目录；免安装版换成新版本解压的目录）：
+
+```bat
+"%LOCALAPPDATA%\dl-rs\dl.exe" stop
+"%LOCALAPPDATA%\dl-rs\dl-nmhost.exe" install
+"%LOCALAPPDATA%\dl-rs\dl-nmhost.exe" status
+```
+
+`install` 会把 Chrome、Edge、Chromium、Brave 的注册全部改指向这个目录，并列出被替换的旧注册；`status` 显示每个浏览器实际会启动哪个 `dl-nmhost.exe`。然后在 `chrome://extensions`（或 `edge://extensions`）点扩展上的刷新按钮。从 v0.6.2 起，安装程序会先结束正在运行的 dl / dl-nmhost 再替换文件，dl-rs 图形界面启动时也会自动修正指向旧目录的注册。
+
 ## 功能
 
 ### 下载引擎

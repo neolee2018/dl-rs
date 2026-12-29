@@ -266,13 +266,20 @@ impl PageDownloader {
             .map(crate::filename::sanitize)
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| "video".into());
-        let stem: String = stem.chars().take(150).collect();
+        // sanitize already capped the length (UTF-16 units on Windows,
+        // bytes elsewhere); a char count alone let a CJK title past
+        // Linux's 255-byte limit
         let ext = if parts.len() == 1 && parts[0].kind == "file" {
             static_ext(&parts[0].ext)
         } else {
             "mp4"
         };
-        let candidate = self.opts.dir.join(format!("{stem}.{ext}"));
+        let name = crate::filename::fit_to_dir(&self.opts.dir, &format!("{stem}.{ext}"));
+        let stem = name
+            .strip_suffix(&format!(".{ext}"))
+            .unwrap_or(&name)
+            .to_string();
+        let candidate = self.opts.dir.join(&name);
         if crate::stream::parts_dir(&candidate).exists() && self.opts.resume_existing {
             return candidate;
         }

@@ -8,6 +8,7 @@
 //! (the extension is MV3 with a service worker, which Firefox does not run;
 //! `uninstall` still removes Firefox entries left by older versions)
 //! `dl-nmhost uninstall` remove the registration
+//! `dl-nmhost status`    show which dl-nmhost each browser would start
 
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
@@ -76,6 +77,10 @@ struct Reply {
     /// keeps serving after an upgrade until it is stopped
     #[serde(skip_serializing_if = "Option::is_none")]
     daemon: Option<String>,
+    /// where this host runs from, so the popup can say which install the
+    /// browser is actually using when versions differ
+    #[serde(skip_serializing_if = "Option::is_none")]
+    path: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     error: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -99,7 +104,16 @@ impl From<dl_ipc::Response> for Reply {
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let res = match args.get(1).map(String::as_str) {
+        // `--if-stale`: only when a browser's registration points at another
+        // dl-nmhost (the desktop app runs this at startup)
+        Some("install") if args.get(2).map(String::as_str) == Some("--if-stale") => {
+            install_if_stale().map(|m| println!("{m}"))
+        }
         Some("install") => install().map(|m| println!("{m}")),
+        Some("status") => {
+            println!("{}", status());
+            Ok(())
+        }
         Some("uninstall") => uninstall().map(|m| println!("{m}")),
         // browsers pass the caller origin (chrome-extension://...) or a manifest path
         _ => serve(),
@@ -169,6 +183,9 @@ fn handle(req: Request) -> Result<Reply> {
             // the version this binary was built with (workspace version)
             version: Some(env!("CARGO_PKG_VERSION")),
             daemon: daemon_version(&dir),
+            path: std::env::current_exe()
+                .ok()
+                .map(|p| p.to_string_lossy().into_owned()),
             ..Default::default()
         }),
         Request::Download(d) => {
@@ -386,28 +403,82 @@ fn manifest_json(host: &Path, firefox: bool) -> String {
 }
 
 #[cfg(windows)]
+const REG_KEYS: [(&str, &str); 4] = [
+    ("Chrome", r"Software\Google\Chrome\NativeMessagingHosts"),
+    ("Edge", r"Software\Microsoft\Edge\NativeMessagingHosts"),
+    ("Chromium", r"Software\Chromium\NativeMessagingHosts"),
+    (
+        "Brave",
+        r"Software\BraveSoftware\Brave-Browser\NativeMessagingHosts",
+    ),
+];
+
+/// The manifest file a browser's HKCU key points at, if any. `reg query`
+/// prints `    (Default)    REG_SZ    C:\...` (the "(Default)" label is
+/// localised, so only the REG_SZ column is used).
+#[cfg(windows)]
+fn registered_manifest(key: &str) -> Option<PathBuf> {
+    let mut c = Command::new("reg");
+    c.args(["query", &format!(r"HKCU\{key}\{HOST_NAME}"), "/ve"]);
+    no_window(&mut c);
+    let out = c.output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    parse_reg_default(&String::from_utf8_lossy(&out.stdout)).map(PathBuf::from)
+}
+
+#[cfg(windows)]
+fn no_window(c: &mut Command) {
+    use std::os::windows::process::CommandExt;
+    c.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+}
+
+/// Each browser's name and the host exe its registration starts (None when
+/// it is not registered or the manifest is unreadable).
+#[cfg(windows)]
+fn registrations() -> Vec<(&'static str, Option<PathBuf>, Option<PathBuf>)> {
+    REG_KEYS
+        .iter()
+        .map(|(b, k)| {
+            let m = registered_manifest(k);
+            let host = m.as_deref().and_then(manifest_host);
+            (*b, m, host)
+        })
+        .collect()
+}
+
+#[cfg(windows)]
 fn install() -> Result<String> {
+    // stop a daemon from an older version first; `install` is what every
+    // upgrade path runs (installer, install.bat, the desktop app)
     let dir = exe_dir()?;
+    if let Ok(dl) = dl_path() {
+        let mut c = Command::new(dl);
+        c.arg("stop");
+        no_window(&mut c);
+        let _ = c.output();
+    }
     let host = std::env::current_exe()?;
+    let previous: Vec<String> = registrations()
+        .into_iter()
+        .filter_map(|(b, _, h)| {
+            h.filter(|h| !same_file(h, &host))
+                .map(|h| format!("{b}: {}", h.display()))
+        })
+        .collect();
     let chrome = dir.join(format!("{HOST_NAME}.json"));
-    std::fs::write(&chrome, manifest_json(&host, false))?;
+    std::fs::write(&chrome, manifest_json(&host, false))
+        .with_context(|| format!("writing {}", chrome.display()))?;
     let _ = std::fs::remove_file(dir.join(format!("{HOST_NAME}.firefox.json")));
-    let keys = [
-        (r"Software\Google\Chrome\NativeMessagingHosts", &chrome),
-        (r"Software\Microsoft\Edge\NativeMessagingHosts", &chrome),
-        (r"Software\Chromium\NativeMessagingHosts", &chrome),
-        (
-            r"Software\BraveSoftware\Brave-Browser\NativeMessagingHosts",
-            &chrome,
-        ),
-    ];
-    for (k, file) in keys {
+    for (_, k) in REG_KEYS {
         let key = format!(r"HKCU\{k}\{HOST_NAME}");
-        let st = Command::new("reg")
-            .args(["add", &key, "/ve", "/t", "REG_SZ", "/d"])
-            .arg(file.as_os_str())
-            .arg("/f")
-            .output()?;
+        let mut c = Command::new("reg");
+        c.args(["add", &key, "/ve", "/t", "REG_SZ", "/d"])
+            .arg(chrome.as_os_str())
+            .arg("/f");
+        no_window(&mut c);
+        let st = c.output()?;
         if !st.status.success() {
             bail!(
                 "reg add {key} failed: {}",
@@ -415,10 +486,64 @@ fn install() -> Result<String> {
             );
         }
     }
-    Ok(format!(
-        "registered {HOST_NAME} for Chrome, Edge, Chromium and Brave\nmanifest: {}",
+    // read it back: the browser must now start this exe
+    let stale: Vec<String> = registrations()
+        .into_iter()
+        .filter(|(_, _, h)| !h.as_deref().is_some_and(|h| same_file(h, &host)))
+        .map(|(b, m, _)| {
+            format!(
+                "{b} ({})",
+                m.map(|m| m.display().to_string()).unwrap_or_default()
+            )
+        })
+        .collect();
+    // a manifest path with characters outside the console code page can
+    // come back garbled from `reg query`; only fail when it is plain ASCII
+    if !stale.is_empty() && chrome.to_string_lossy().is_ascii() {
+        bail!(
+            "registered, but these browsers still point elsewhere: {}",
+            stale.join(", ")
+        );
+    }
+    let mut msg = format!(
+        "registered {HOST_NAME} for Chrome, Edge, Chromium and Brave\nhost: {}\nmanifest: {}",
+        host.display(),
         chrome.display()
-    ))
+    );
+    if !previous.is_empty() {
+        msg.push_str(&format!(
+            "\nreplaced older registration(s): {}",
+            previous.join("; ")
+        ));
+    }
+    msg.push_str("\nReload the extension (or restart the browser) to use this host.");
+    Ok(msg)
+}
+
+#[cfg(windows)]
+fn status() -> String {
+    let host = std::env::current_exe().unwrap_or_default();
+    let mut out = vec![format!(
+        "this host: {} (v{})",
+        host.display(),
+        env!("CARGO_PKG_VERSION")
+    )];
+    for (b, m, h) in registrations() {
+        out.push(match (m, h) {
+            (None, _) => format!("{b}: not registered"),
+            (Some(m), None) => format!("{b}: {} (manifest unreadable)", m.display()),
+            (Some(_), Some(h)) => format!(
+                "{b}: {}{}",
+                h.display(),
+                if same_file(&h, &host) {
+                    ""
+                } else {
+                    "  <- a different dl-nmhost; run `dl-nmhost install` from the current version"
+                }
+            ),
+        });
+    }
+    out.join("\n")
 }
 
 #[cfg(windows)]
@@ -491,6 +616,84 @@ fn uninstall() -> Result<String> {
         let _ = std::fs::remove_file(dir.join(format!("{HOST_NAME}.json")));
     }
     Ok("unregistered".into())
+}
+
+#[cfg(not(windows))]
+fn registrations() -> Vec<(String, Option<PathBuf>, Option<PathBuf>)> {
+    host_dirs()
+        .into_iter()
+        .filter(|(_, ff)| !ff)
+        .map(|(d, _)| {
+            let m = d.join(format!("{HOST_NAME}.json"));
+            let host = manifest_host(&m);
+            (d.display().to_string(), m.exists().then_some(m), host)
+        })
+        .collect()
+}
+
+#[cfg(not(windows))]
+fn status() -> String {
+    let host = std::env::current_exe().unwrap_or_default();
+    let mut out = vec![format!(
+        "this host: {} (v{})",
+        host.display(),
+        env!("CARGO_PKG_VERSION")
+    )];
+    for (b, m, h) in registrations() {
+        out.push(match (m, h) {
+            (None, _) => format!("{b}: not registered"),
+            (Some(m), None) => format!("{b}: {} (manifest unreadable)", m.display()),
+            (Some(_), Some(h)) => format!("{b}: {}", h.display()),
+        });
+    }
+    out.join("\n")
+}
+
+/// Register only when a browser that already knows this host name (or
+/// Chrome/Edge, which every install targets) points at another exe.
+fn install_if_stale() -> Result<String> {
+    let host = std::env::current_exe()?;
+    let stale = registrations()
+        .iter()
+        .any(|(_, _, h)| !h.as_deref().is_some_and(|h| same_file(h, &host)));
+    if stale {
+        install()
+    } else {
+        Ok(format!(
+            "{HOST_NAME} already registered to {}",
+            host.display()
+        ))
+    }
+}
+
+/// The `path` a host manifest names.
+fn manifest_host(manifest: &Path) -> Option<PathBuf> {
+    let v: serde_json::Value = serde_json::from_slice(&std::fs::read(manifest).ok()?).ok()?;
+    v["path"].as_str().map(PathBuf::from)
+}
+
+/// Same file, ignoring case and slash style on Windows.
+fn same_file(a: &Path, b: &Path) -> bool {
+    if let (Ok(x), Ok(y)) = (a.canonicalize(), b.canonicalize()) {
+        return x == y;
+    }
+    let norm = |p: &Path| {
+        let s = p.to_string_lossy().replace('/', "\\");
+        if cfg!(windows) {
+            s.to_lowercase()
+        } else {
+            s
+        }
+    };
+    norm(a) == norm(b)
+}
+
+/// The value column of `reg query <key> /ve`.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn parse_reg_default(out: &str) -> Option<String> {
+    out.lines()
+        .find_map(|l| l.split_once("REG_SZ").map(|(_, v)| v.trim().to_string()))
+        .filter(|v| !v.is_empty())
 }
 
 #[cfg(test)]
@@ -623,6 +826,48 @@ mod tests {
         let v = serde_json::to_value(&r).unwrap();
         assert_eq!(v["ok"], true);
         assert_eq!(v["version"], env!("CARGO_PKG_VERSION"));
+    }
+
+    #[test]
+    fn ping_reports_where_the_host_runs() {
+        let v = serde_json::to_value(handle(Request::Ping).unwrap()).unwrap();
+        let exe = std::env::current_exe().unwrap();
+        assert_eq!(v["path"], exe.to_string_lossy().as_ref());
+    }
+
+    #[test]
+    fn reg_query_output_parses_in_any_language() {
+        let en = "\r\nHKEY_CURRENT_USER\\Software\\Google\\Chrome\\NativeMessagingHosts\\com.neolee.dl\r\n    (Default)    REG_SZ    C:\\Users\\a\\AppData\\Local\\dl-rs\\com.neolee.dl.json\r\n\r\n";
+        assert_eq!(
+            parse_reg_default(en).unwrap(),
+            "C:\\Users\\a\\AppData\\Local\\dl-rs\\com.neolee.dl.json"
+        );
+        let zh = "\r\nHKEY_CURRENT_USER\\Software\\x\r\n    (默认)    REG_SZ    D:\\old dl\\com.neolee.dl.json\r\n";
+        assert_eq!(
+            parse_reg_default(zh).unwrap(),
+            "D:\\old dl\\com.neolee.dl.json"
+        );
+        assert!(parse_reg_default("ERROR: not found").is_none());
+    }
+
+    #[test]
+    fn manifest_host_reads_path_back() {
+        let d = std::env::temp_dir().join(format!("nmh-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let m = d.join("m.json");
+        std::fs::write(
+            &m,
+            manifest_json(Path::new("C:\\old\\dl-nmhost.exe"), false),
+        )
+        .unwrap();
+        assert_eq!(
+            manifest_host(&m).unwrap(),
+            PathBuf::from("C:\\old\\dl-nmhost.exe")
+        );
+        assert!(manifest_host(&d.join("missing.json")).is_none());
+        let _ = std::fs::remove_dir_all(&d);
+        assert!(same_file(Path::new("/a/b"), Path::new("/a/b")));
+        assert!(!same_file(Path::new("/a/b"), Path::new("/a/c")));
     }
 
     #[test]

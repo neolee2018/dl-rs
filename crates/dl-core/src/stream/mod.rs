@@ -239,7 +239,8 @@ impl StreamDownloader {
             .map(|s| crate::filename::sanitize(&s))
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| "video".into());
-        let candidate = self.opts.dir.join(format!("{stem}.mp4"));
+        let name = crate::filename::fit_to_dir(&self.opts.dir, &format!("{stem}.mp4"));
+        let candidate = self.opts.dir.join(name);
         // an unfinished download of this name resumes; otherwise pick a free name
         if parts_dir(&candidate).exists() && self.opts.resume_existing {
             candidate

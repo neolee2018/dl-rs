@@ -385,3 +385,31 @@ async fn download_folder_setting_is_checked_saved_and_used() {
         "setting survives a restart"
     );
 }
+
+#[tokio::test]
+async fn finished_tasks_report_average_and_peak_speed() {
+    let base = server().await;
+    let t = tmp();
+    let d = Daemon::load(cfg(&t)).unwrap();
+    // 4 connections x 500 KB/s for 3 MB: a few seconds of transfer
+    d.add(task(format!("{base}/f?size=3000000&name=s.bin&bps=500000")))
+        .unwrap();
+    let tasks = wait_for(
+        &d,
+        |ts| ts.iter().all(|t| t.status == dl_ipc::Status::Done),
+        30,
+    )
+    .await;
+    let t0 = &tasks[0];
+    assert!(t0.active_secs >= 1, "{t0:?}");
+    assert!(
+        t0.avg_speed > 300_000 && t0.avg_speed < 4_000_000,
+        "avg {}",
+        t0.avg_speed
+    );
+    assert!(
+        t0.max_speed >= t0.avg_speed / 2 && t0.max_speed < 6_000_000,
+        "max {}",
+        t0.max_speed
+    );
+}

@@ -3,10 +3,10 @@
 //  2. sniffs media responses per tab (video/audio files, HLS/DASH manifests,
 //     YouTube googlevideo streams) and lists them in the popup
 
-import { classify, replayable } from "./media.js";
+import { classify, replayable, extOf, humanSize } from "./media.js";
 
 const HOST = "com.neolee.dl";
-const DEFAULTS = { takeover: true, minTakeover: 1024 * 1024, connections: 8, minMedia: 512 * 1024 };
+const DEFAULTS = { takeover: true, notify: true, minTakeover: 1024 * 1024, connections: 8, minMedia: 512 * 1024 };
 const methods = new Map(); // requestId -> method
 const sent = new Map(); // requestId -> request headers worth replaying
 const bypass = new Set(); // URLs the user wants the browser to handle
@@ -165,6 +165,7 @@ async function record(tabId, details) {
       if (item.headers) old.headers = item.headers;
     } else {
       list.push({ ...item, hits: 1, seen: Date.now() });
+      if (s.notify !== false) notifyFound(tabId, item);
     }
     await chrome.storage.session.set({ [k]: list });
     chrome.action.setBadgeText({ tabId, text: String(list.length) });
@@ -172,6 +173,32 @@ async function record(tabId, details) {
   });
   return queue;
 }
+
+// a bubble when new media shows up, at most one per tab every 8 s
+const lastNote = new Map(); // tabId -> time
+async function notifyFound(tabId, item) {
+  const now = Date.now();
+  if (now - (lastNote.get(tabId) || 0) < 8000) return;
+  lastNote.set(tabId, now);
+  const tab = await chrome.tabs.get(tabId).catch(() => null);
+  const ext = extOf(item);
+  const what = [item.kind, ext && "." + ext, item.size ? humanSize(item.size) : ""].filter(Boolean).join(" · ");
+  chrome.notifications.create(`found:${tabId}:${now}`, {
+    type: "basic",
+    iconUrl: "icons/128.png",
+    title: "dl-rs found media",
+    message: what,
+    contextMessage: (tab && tab.title) || "",
+    priority: 0,
+  });
+}
+chrome.notifications.onClicked.addListener((id) => {
+  if (!id.startsWith("found:")) return;
+  const tabId = Number(id.split(":")[1]);
+  chrome.notifications.clear(id);
+  chrome.tabs.update(tabId, { active: true }).catch(() => {});
+  chrome.action.openPopup?.().catch(() => {});
+});
 
 chrome.tabs.onUpdated.addListener((tabId, info) => {
   if (info.status === "loading" && info.url) {

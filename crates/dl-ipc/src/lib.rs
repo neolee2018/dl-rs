@@ -64,6 +64,15 @@ pub struct TaskInfo {
     pub created: u64,
     #[serde(default)]
     pub kind: Option<String>,
+    /// bytes per second while actually transferring (resumed bytes excluded)
+    #[serde(default)]
+    pub avg_speed: u64,
+    /// highest speed seen, bytes per second
+    #[serde(default)]
+    pub max_speed: u64,
+    /// seconds spent transferring
+    #[serde(default)]
+    pub active_secs: u64,
 }
 
 /// Daemon settings that clients may change; absent fields stay as they are.

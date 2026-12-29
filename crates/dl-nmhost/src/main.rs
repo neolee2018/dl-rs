@@ -13,7 +13,6 @@ use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
-#[cfg(windows)]
 use std::process::Command;
 
 pub const HOST_NAME: &str = "com.neolee.dl";
@@ -39,6 +38,10 @@ enum Request {
         delete: bool,
     },
     Clear,
+    /// Show a finished download in the file manager.
+    Reveal {
+        id: u64,
+    },
 }
 
 #[derive(Deserialize, Debug)]
@@ -184,7 +187,53 @@ fn handle(req: Request) -> Result<Reply> {
             delete_file: delete,
         }),
         Request::Clear => forward(Q::Clear),
+        Request::Reveal { id } => {
+            let r = dl_ipc::call(&dir, &Q::List)?;
+            let file = r
+                .tasks
+                .unwrap_or_default()
+                .into_iter()
+                .find(|t| t.id == id && t.status == dl_ipc::Status::Done)
+                .and_then(|t| t.file)
+                .context("not a finished download")?;
+            reveal(Path::new(&file))?;
+            Ok(Reply {
+                ok: true,
+                ..Default::default()
+            })
+        }
     }
+}
+
+/// Open the folder with the file selected. The path comes from the queue,
+/// not from the page, and no shell is involved.
+fn reveal(file: &Path) -> Result<()> {
+    if !file.is_file() {
+        bail!("file no longer exists: {}", file.display());
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        // explorer wants `/select,"path"` as one token; Windows paths cannot
+        // contain a double quote, so the quoting cannot be broken
+        let p = file.to_string_lossy();
+        if p.contains('"') {
+            bail!("bad path");
+        }
+        Command::new("explorer.exe")
+            .raw_arg(format!("/select,\"{p}\""))
+            .spawn()?;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        Command::new("open").arg("-R").arg(file).spawn()?;
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let dir = file.parent().context("file has no folder")?;
+        Command::new("xdg-open").arg(dir).spawn()?;
+    }
+    Ok(())
 }
 
 // ---------------------------------------------------------------- tasks

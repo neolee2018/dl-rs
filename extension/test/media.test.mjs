@@ -65,3 +65,27 @@ test("player headers are captured for replay, cookies are not", async () => {
   const it = classify({ url: "https://cdn/x/index.m3u8", method: "GET", responseHeaders: [{ name: "content-type", value: "application/vnd.apple.mpegurl" }], headers: h });
   assert.deepEqual(it.headers, h);
 });
+
+test("stream size estimates and extensions", async () => {
+  const { hlsEstimate, dashEstimate, extOf, clock } = await import("../media.js");
+  const master = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=800000,RESOLUTION=640x360\nlow.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=4000000,RESOLUTION=1920x1080\nhd/index.m3u8\n";
+  const media = "#EXTM3U\n#EXTINF:10,\na.ts\n#EXTINF:10,\nb.ts\n#EXTINF:5,\nc.ts\n#EXT-X-ENDLIST\n";
+  let asked = "";
+  const est = await hlsEstimate(master, "https://cdn/v/master.m3u8", async (u) => ((asked = u), media));
+  assert.equal(asked, "https://cdn/v/hd/index.m3u8", "best variant");
+  assert.deepEqual(est, { size: 12500000, exact: false, duration: 25, height: 1080 });
+
+  const ranged = "#EXTM3U\n#EXTINF:4,\n#EXT-X-BYTERANGE:1000@0\nv.mp4\n#EXTINF:4,\n#EXT-X-BYTERANGE:1500@1000\nv.mp4\n";
+  assert.deepEqual(await hlsEstimate(ranged, "https://cdn/a.m3u8", null), { size: 2500, exact: true, duration: 8, height: 0 });
+
+  const plain = "#EXTM3U\n#EXTINF:2,\ns0.ts\n#EXTINF:2,\ns1.ts\n#EXTINF:2,\ns2.ts\n";
+  const viaHead = await hlsEstimate(plain, "https://cdn/p/i.m3u8", null, async (u) => (u === "https://cdn/p/s0.ts" ? 300 : 0));
+  assert.equal(viaHead.size, 900);
+
+  const mpd = `<MPD mediaPresentationDuration="PT1M40S"><Period><AdaptationSet mimeType="video/mp4"><Representation bandwidth="2000000" height="720"/><Representation bandwidth="5000000" height="1080"/></AdaptationSet><AdaptationSet mimeType="audio/mp4"><Representation bandwidth="128000"/></AdaptationSet></Period></MPD>`;
+  assert.deepEqual(dashEstimate(mpd), { size: 64100000, exact: false, duration: 100, height: 1080 });
+
+  assert.equal(extOf({ url: "https://x/a/b.M3U8?t=1" }), "m3u8");
+  assert.equal(extOf({ url: "https://x/stream", mime: "video/webm" }), "webm");
+  assert.equal(clock(3725), "1:02:05");
+});

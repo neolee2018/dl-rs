@@ -1,4 +1,4 @@
-import { humanSize } from "./media.js";
+import { humanSize, extOf, hlsEstimate, dashEstimate, clock } from "./media.js";
 
 const $ = (id) => document.getElementById(id);
 const send = (msg) => chrome.runtime.sendMessage(msg);
@@ -11,7 +11,11 @@ send({ type: "ping" }).then((r) => {
   if (!r.ok) $("host").title = r.error || "";
 });
 
-send({ type: "settings" }).then((s) => ($("takeover").checked = s.takeover));
+send({ type: "settings" }).then((s) => {
+  $("takeover").checked = s.takeover;
+  $("notify").checked = s.notify !== false;
+});
+$("notify").onchange = (e) => send({ type: "settings", set: { notify: e.target.checked } });
 $("takeover").onchange = (e) => send({ type: "settings", set: { takeover: e.target.checked } });
 
 // let the parser (yt-dlp or the built-in one) find the video on this page
@@ -33,7 +37,19 @@ for (const it of items) {
   meta.className = "meta";
   const label = it.kind === "YouTube" ? `YouTube itag ${it.itag ?? "?"}` : it.kind;
   meta.innerHTML = `<div class="kind"></div><div class="sub"></div>`;
-  meta.firstChild.textContent = `${label} ${humanSize(it.size)}`;
+  const ext = extOf(it);
+  const head = `${label}${ext ? " · ." + ext : ""}`;
+  meta.firstChild.textContent = it.size ? `${head} · ${humanSize(it.size)}` : head;
+  if ((it.kind === "HLS" || it.kind === "DASH") && it.url) {
+    meta.firstChild.textContent = `${head} · size…`;
+    estimate(it).then((e) => {
+      const parts = [head];
+      parts.push(e.size ? `${e.exact ? "" : "≈ "}${humanSize(e.size)}` : "size unknown");
+      if (e.height) parts.push(`${e.height}p`);
+      if (e.duration) parts.push(clock(e.duration));
+      meta.firstChild.textContent = parts.join(" · ");
+    });
+  }
   meta.lastChild.textContent = it.sabr ? `${it.mime || "UMP"} · streamed by the player (SABR)` : `${it.mime || ""} · ${it.url || ""}`;
   const btn = document.createElement("button");
   btn.textContent = "Download";
@@ -51,6 +67,27 @@ for (const it of items) {
   };
   li.append(meta, btn);
   ul.append(li);
+}
+
+// stream size: fetch the playlist the player used (with the site's cookies)
+async function estimate(it) {
+  const fetchText = async (u) => {
+    const r = await fetch(u, { credentials: "include" });
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    return r.text();
+  };
+  const headSize = async (u) => {
+    const r = await fetch(u, { method: "GET", headers: { Range: "bytes=0-0" }, credentials: "include" });
+    const cr = r.headers.get("content-range");
+    r.body?.cancel();
+    return cr ? Number(cr.split("/")[1]) || 0 : Number(r.headers.get("content-length") || 0);
+  };
+  try {
+    const text = await fetchText(it.url);
+    return it.kind === "DASH" ? dashEstimate(text) : await hlsEstimate(text, it.url, fetchText, headSize);
+  } catch {
+    return { size: 0 };
+  }
 }
 
 // ---------------------------------------------------------------- queue
@@ -87,7 +124,14 @@ async function refresh() {
     const sub = document.createElement("div");
     sub.className = "sub";
     const speed = t.speed ? ` · ${humanSize(t.speed)}/s` : "";
-    sub.textContent = `${t.status} · ${humanSize(t.downloaded)}${t.total ? " / " + humanSize(t.total) : ""}${speed}${t.error ? " · " + t.error : ""}`;
+    if (t.status === "done") {
+      const stats = t.avg_speed ? ` · avg ${humanSize(t.avg_speed)}/s · max ${humanSize(t.max_speed)}/s` : "";
+      sub.textContent = `done · ${humanSize(t.total || t.downloaded)}${stats}`;
+      sub.title = sub.textContent;
+    } else {
+      sub.textContent = `${t.status} · ${humanSize(t.downloaded)}${t.total ? " / " + humanSize(t.total) : ""}${speed}${t.error ? " · " + t.error : ""}`;
+      sub.title = t.error || "";
+    }
     const bar = document.createElement("div");
     bar.className = `bar ${t.status}`;
     bar.innerHTML = "<i></i>";
@@ -96,10 +140,17 @@ async function refresh() {
     li.append(meta);
     if (t.status === "running" || t.status === "queued") li.append(button("Pause", () => act("pause", t.id)));
     if (t.status === "paused" || t.status === "failed") li.append(button("Resume", () => act("resume", t.id)));
+    if (t.status === "done" && t.file) {
+      const f = button("📁", () => act("reveal", t.id));
+      f.title = "Show in folder";
+      li.append(f);
+    }
     li.append(button("✕", () => act("remove", t.id)));
     q.append(li);
   }
 }
+
+$("clear-all").onclick = () => act("clear");
 
 async function act(action, id) {
   await send({ type: "queue", action, id });

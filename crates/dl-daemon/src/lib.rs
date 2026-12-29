@@ -87,6 +87,23 @@ struct Record {
     downloaded: u64,
     error: Option<String>,
     created: u64,
+    /// transfer statistics across all runs of this task
+    #[serde(default)]
+    max_speed: u64,
+    #[serde(default)]
+    active_secs: f64,
+    #[serde(default)]
+    moved_bytes: u64,
+}
+
+impl Record {
+    fn avg_speed(&self) -> u64 {
+        if self.active_secs > 0.0 {
+            (self.moved_bytes as f64 / self.active_secs) as u64
+        } else {
+            0
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize, Default)]
@@ -315,6 +332,9 @@ impl Daemon {
                 downloaded: 0,
                 error: None,
                 created: now(),
+                max_speed: 0,
+                active_secs: 0.0,
+                moved_bytes: 0,
             };
             g.tasks.insert(id, Task { rec, run: None });
             g.dirty = true;
@@ -355,6 +375,9 @@ impl Daemon {
                     error: r.error.clone(),
                     created: r.created,
                     kind: r.spec.kind.clone(),
+                    avg_speed: r.avg_speed(),
+                    max_speed: r.max_speed,
+                    active_secs: r.active_secs as u64,
                 }
             })
             .collect()
@@ -516,6 +539,17 @@ impl Daemon {
         let run = t.run.take();
         let intent = run.as_ref().and_then(|r| r.intent);
         if let Some(run) = &run {
+            // the stretch since the last tick
+            let now_b = run.progress.downloaded();
+            if now_b > run.last.0 && t.rec.downloaded <= run.last.0 {
+                let dt = run.last.1.elapsed().as_secs_f64().max(0.001);
+                let moved = now_b - run.last.0;
+                t.rec.moved_bytes += moved;
+                t.rec.active_secs += dt;
+                if t.rec.max_speed == 0 {
+                    t.rec.max_speed = (moved as f64 / dt) as u64;
+                }
+            }
             t.rec.downloaded = run.progress.downloaded();
             t.rec.total = run.progress.total().or(t.rec.total);
             if let Some(f) = run.progress.file() {
@@ -560,12 +594,22 @@ impl Daemon {
                 if let Some(run) = &mut t.run {
                     let now_b = run.progress.downloaded();
                     let dt = run.last.1.elapsed().as_secs_f64().max(0.001);
-                    let inst = now_b.saturating_sub(run.last.0) as f64 / dt;
-                    run.speed = if run.speed == 0.0 {
-                        inst
+                    // only while connections are open: during setup a resume
+                    // reports what is already on disk in one jump
+                    if run.progress.connections() > 0 && now_b >= run.last.0 {
+                        let moved = now_b - run.last.0;
+                        let inst = moved as f64 / dt;
+                        run.speed = if run.speed == 0.0 {
+                            inst
+                        } else {
+                            run.speed * 0.6 + inst * 0.4
+                        };
+                        t.rec.moved_bytes += moved;
+                        t.rec.active_secs += dt;
+                        t.rec.max_speed = t.rec.max_speed.max(run.speed as u64);
                     } else {
-                        run.speed * 0.6 + inst * 0.4
-                    };
+                        run.speed = 0.0;
+                    }
                     run.last = (now_b, Instant::now());
                     t.rec.downloaded = now_b;
                     t.rec.total = run.progress.total().or(t.rec.total);

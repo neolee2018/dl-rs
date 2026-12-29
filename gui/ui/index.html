@@ -29,7 +29,7 @@
     <button data-f="failed">失败</button>
     <span class="spacer"></span>
     <span id="summary"></span>
-    <button id="clear" class="ghost">清除已完成</button>
+    <button id="clear" class="ghost" title="清空已完成和失败的记录，文件保留">清空记录</button>
   </nav>
 
   <main>
@@ -67,5 +67,6 @@
   </dialog>
 
   <script src="app.js"></script>
+  <div id="toast" hidden></div>
 </body>
 </html>

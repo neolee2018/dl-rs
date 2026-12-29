@@ -81,6 +81,12 @@ function render() {
 
     const sp = document.createElement("td");
     sp.textContent = t.status === "running" ? `${size(t.speed)}/s` : "";
+    if (t.status === "done" && t.avg_speed) {
+      sp.innerHTML = `<div></div><div class="sub"></div>`;
+      sp.firstChild.textContent = `平均 ${size(t.avg_speed)}/s`;
+      sp.lastChild.textContent = `最高 ${size(t.max_speed)}/s`;
+      sp.title = `用时 ${t.active_secs} 秒`;
+    }
     if (t.status === "running" && eta(t)) sp.title = `剩余 ${eta(t)}`;
 
     const st = document.createElement("td");
@@ -107,9 +113,24 @@ function render() {
   }
 }
 
+// a short note when a download finishes while the window is open
+let seenDone = null;
+function toast(text) {
+  const box = $("toast");
+  box.textContent = text;
+  box.hidden = false;
+  clearTimeout(toast.t);
+  toast.t = setTimeout(() => (box.hidden = true), 4000);
+}
+
 async function refresh() {
   try {
     tasks = await invoke("list");
+    const done = new Set(tasks.filter((t) => t.status === "done").map((t) => t.id));
+    if (seenDone) {
+      for (const t of tasks) if (done.has(t.id) && !seenDone.has(t.id)) toast(`下载完成：${base(t.file)}`);
+    }
+    seenDone = done;
     render();
   } catch (e) {
     showError(e);
@@ -133,7 +154,9 @@ for (const b of document.querySelectorAll("#filters [data-f]")) {
     render();
   };
 }
-$("clear").onclick = () => act(() => invoke("clear"));
+$("clear").onclick = () => {
+  if (confirm("清空已完成和失败的下载记录？文件不会被删除。")) act(() => invoke("clear"));
+};
 
 // settings
 $("settings-btn").onclick = async () => {

@@ -54,3 +54,4 @@ code { display: block; background: var(--bg); border: 1px solid var(--line); bor
 .row.end { justify-content: flex-end; margin-top: 20px; } .row.end .hint { margin-right: auto; }
 .dirrow { display: flex; gap: 6px; } .dirrow input { flex: 1; }
 #s-msg { color: #dc2626; }
+#toast { position: fixed; right: 16px; bottom: 16px; background: #16a34a; color: #fff; padding: 10px 14px; border-radius: 8px; box-shadow: 0 4px 16px rgba(0,0,0,.2); max-width: 60%; }

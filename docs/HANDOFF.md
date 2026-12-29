@@ -1,4 +1,4 @@
-# dl-rs 交接说明（2026-12-29，v0.6.0）
+# dl-rs 交接说明（2026-12-29，v0.6.1）
 
 ## 结构
 - `crates/dl-core`：下载引擎（多连接分段、续传 `.dlstate`）、`stream/`（HLS/DASH、ffmpeg 封装）、`extract/`（网页解析：yt-dlp 桥接 + 内置通用解析）、`job.rs`（file/hls/dash/page）
@@ -16,7 +16,7 @@
 - GUI 只在 CI 的 windows-latest 上编译
 
 ## 发布
-- 改版本号：`Cargo.toml`（workspace）、`gui/src-tauri/Cargo.toml`、`gui/src-tauri/tauri.conf.json`、`extension/manifest.json`
+- 改版本号：`scripts/bump-version.sh X.Y.Z`（以 workspace `Cargo.toml` 为准，同步 `gui/src-tauri/Cargo.toml`、`extension/manifest.json`；`tauri.conf.json` 不再写版本，自动取 GUI crate 的版本）。`cargo test -p dl-nmhost --test versions` 和扩展的 `node --test` 会在版本不一致时失败，`release.yml` 也会校验标签与版本一致
 - 推送 `vX.Y.Z` 标签 → `release.yml` 编译 Windows（安装版/免安装/命令行）、Linux、macOS（编译机偶尔分配不到）并发布
 
 ## 未完成 / 已知问题

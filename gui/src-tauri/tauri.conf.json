@@ -2,7 +2,6 @@
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "dl-rs",
   "mainBinaryName": "dl-rs",
-  "version": "0.6.0",
   "identifier": "io.github.neolee2018.dlrs",
   "build": {
     "frontendDist": "../ui"

@@ -376,7 +376,9 @@ impl Daemon {
                     created: r.created,
                     kind: r.spec.kind.clone(),
                     avg_speed: r.avg_speed(),
-                    max_speed: r.max_speed,
+                    // the peak is a smoothed per-second sample; a download
+                    // shorter than one sample only has its average
+                    max_speed: r.max_speed.max(r.avg_speed()),
                     active_secs: r.active_secs as u64,
                 }
             })

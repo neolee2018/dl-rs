@@ -337,3 +337,51 @@ async fn settings_persist_and_apply() {
     assert_eq!(s2.max_active, Some(5));
     assert!(s2.default_dir.unwrap().ends_with("x"));
 }
+
+#[tokio::test]
+async fn download_folder_setting_is_checked_saved_and_used() {
+    let base = server().await;
+    let t = tmp();
+    let d = Daemon::load(cfg(&t)).unwrap();
+    let set = |dir: &str| {
+        d.handle(dl_ipc::Request::Config {
+            set: Some(dl_ipc::Settings {
+                default_dir: Some(dir.into()),
+                ..Default::default()
+            }),
+        })
+    };
+    let r = set("relative/folder");
+    assert!(!r.ok && r.error.unwrap().contains("full path"));
+
+    let target = t.0.join("my downloads");
+    let r = set(target.to_str().unwrap());
+    assert!(r.ok, "{:?}", r.error);
+    assert_eq!(r.settings.unwrap().default_dir.as_deref(), target.to_str());
+    // persisted for the next start
+    let saved = std::fs::read_to_string(t.0.join("state/settings.json")).unwrap();
+    assert!(saved.contains("my downloads"));
+
+    d.add(task(format!("{base}/f?size=100000&name=here.bin")))
+        .unwrap();
+    let tasks = wait_for(
+        &d,
+        |ts| ts.iter().all(|t| t.status == dl_ipc::Status::Done),
+        20,
+    )
+    .await;
+    assert_eq!(
+        Path::new(tasks[0].file.as_deref().unwrap())
+            .parent()
+            .unwrap(),
+        target
+    );
+    drop(d);
+    let d2 = Daemon::load(cfg(&t)).unwrap();
+    let r = d2.handle(dl_ipc::Request::Config { set: None });
+    assert_eq!(
+        r.settings.unwrap().default_dir.as_deref(),
+        target.to_str(),
+        "setting survives a restart"
+    );
+}

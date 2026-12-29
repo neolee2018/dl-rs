@@ -44,11 +44,28 @@ impl Config {
     }
 }
 
+/// The system's Downloads folder (on Windows the "Downloads" known folder,
+/// which follows the user if they moved it, e.g. to D:\Downloads).
 pub fn default_download_dir() -> PathBuf {
-    let home =
-        std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(PathBuf::from);
-    home.map(|h| h.join("Downloads"))
+    dirs::download_dir()
+        .or_else(|| {
+            std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
+                .map(|h| PathBuf::from(h).join("Downloads"))
+        })
         .unwrap_or_else(|| PathBuf::from("."))
+}
+
+/// A download folder must be absolute, exist (or be creatable) and writable.
+pub fn check_dir(d: &str) -> Result<PathBuf> {
+    let p = PathBuf::from(d.trim());
+    if !p.is_absolute() {
+        anyhow::bail!("download folder must be a full path, like D:\\Downloads");
+    }
+    std::fs::create_dir_all(&p).with_context(|| format!("cannot create {}", p.display()))?;
+    let probe = p.join(format!(".dl-write-test-{}", std::process::id()));
+    std::fs::write(&probe, b"").with_context(|| format!("cannot write to {}", p.display()))?;
+    let _ = std::fs::remove_file(&probe);
+    Ok(p)
 }
 
 fn now() -> u64 {
@@ -238,7 +255,13 @@ impl Daemon {
                 Ok(Response::ok())
             }
             Request::Config { set } => {
-                if let Some(s) = set {
+                if let Some(mut s) = set {
+                    if let Some(d) = s.default_dir.as_deref().filter(|d| !d.trim().is_empty()) {
+                        match check_dir(d) {
+                            Ok(p) => s.default_dir = Some(p.to_string_lossy().into_owned()),
+                            Err(e) => return Response::err(format!("{e:#}")),
+                        }
+                    }
                     let mut g = self.inner.lock().unwrap();
                     apply(&mut g.cfg, &s);
                     let path = g.cfg.state_dir.join("settings.json");

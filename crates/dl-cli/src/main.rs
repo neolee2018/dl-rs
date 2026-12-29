@@ -108,6 +108,19 @@ enum Cmd {
         #[arg(long, default_value = "auto")]
         kind: String,
     },
+    /// Show or change queue settings (download folder, parallel downloads,
+    /// connections per download)
+    Config {
+        /// Default download folder, e.g. D:\Downloads
+        #[arg(long)]
+        dir: Option<String>,
+        /// Downloads running at the same time (1-16)
+        #[arg(long)]
+        max_active: Option<usize>,
+        /// Connections per download (1-32)
+        #[arg(long)]
+        connections: Option<usize>,
+    },
     /// Show the media a web page plays (uses yt-dlp when installed)
     Info {
         url: String,
@@ -313,6 +326,24 @@ async fn run_cmd(cmd: Cmd) -> Result<()> {
         })
         .map(|_| ()),
         Cmd::Clear => queue_call(Request::Clear).map(|_| ()),
+        Cmd::Config {
+            dir,
+            max_active,
+            connections,
+        } => {
+            let any = dir.is_some() || max_active.is_some() || connections.is_some();
+            let set = any.then_some(dl_ipc::Settings {
+                default_dir: dir,
+                max_active,
+                connections,
+            });
+            let r = queue_call(Request::Config { set })?;
+            let s = r.settings.unwrap_or_default();
+            println!("download folder:   {}", s.default_dir.unwrap_or_default());
+            println!("parallel downloads: {}", s.max_active.unwrap_or_default());
+            println!("connections:       {}", s.connections.unwrap_or_default());
+            Ok(())
+        }
         Cmd::Stop => queue_call(Request::Shutdown).map(|_| println!("daemon stopping")),
     }
 }

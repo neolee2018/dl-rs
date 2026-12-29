@@ -45,7 +45,10 @@
   <dialog id="settings">
     <form method="dialog">
       <h2>设置</h2>
-      <label>默认下载目录<input id="s-dir" type="text"></label>
+      <label>默认下载目录
+        <span class="dirrow"><input id="s-dir" type="text" placeholder="例如 D:\Downloads"><button type="button" id="s-browse">浏览…</button></span>
+      </label>
+      <div id="s-msg" class="hint"></div>
       <label>同时下载任务数<input id="s-max" type="number" min="1" max="16"></label>
       <label>每个任务的连接数<input id="s-conn" type="number" min="1" max="32"></label>
       <h3>浏览器集成</h3>

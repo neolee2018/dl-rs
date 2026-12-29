@@ -76,6 +76,17 @@ fn set_settings(settings: Settings) -> Result<Settings, String> {
     Ok(call(Request::Config { set: Some(settings) })?.settings.unwrap_or_default())
 }
 
+/// Native folder picker for the download folder.
+#[tauri::command(async)]
+fn pick_dir(app: tauri::AppHandle, start: Option<String>) -> Option<String> {
+    use tauri_plugin_dialog::DialogExt;
+    let mut d = app.dialog().file().set_title("选择下载文件夹");
+    if let Some(s) = start.filter(|s| std::path::Path::new(s).is_dir()) {
+        d = d.set_directory(s);
+    }
+    d.blocking_pick_folder().and_then(|p| p.into_path().ok()).map(|p| p.to_string_lossy().into_owned())
+}
+
 /// Open a finished file, or show it in the file manager.
 ///
 /// File names come from servers, so nothing here goes through a shell:
@@ -135,6 +146,7 @@ fn version() -> String {
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
             list,
             add,
@@ -144,6 +156,7 @@ fn main() {
             clear,
             get_settings,
             set_settings,
+            pick_dir,
             open_path,
             install_browser_bridge,
             extension_dir,

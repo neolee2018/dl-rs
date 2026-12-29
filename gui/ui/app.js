@@ -148,11 +148,23 @@ $("settings-btn").onclick = async () => {
     $("settings").showModal();
   } catch (e) { showError(e); }
 };
-$("settings").addEventListener("close", () => {
+$("s-browse").onclick = async () => {
+  const p = await invoke("pick_dir", { start: $("s-dir").value.trim() || null });
+  if (p) $("s-dir").value = p;
+};
+// save: the queue checks the folder is a full, writable path; keep the
+// dialog open with the reason when it is not
+$("settings").addEventListener("close", async () => {
   if ($("settings").returnValue !== "save") return;
-  act(() => invoke("set_settings", {
-    settings: { default_dir: $("s-dir").value.trim(), max_active: Number($("s-max").value), connections: Number($("s-conn").value) },
-  }));
+  try {
+    await invoke("set_settings", {
+      settings: { default_dir: $("s-dir").value.trim(), max_active: Number($("s-max").value), connections: Number($("s-conn").value) },
+    });
+    $("s-msg").textContent = "";
+  } catch (e) {
+    $("s-msg").textContent = "没有保存：" + e;
+    $("settings").showModal();
+  }
 });
 $("bridge").onclick = async () => {
   try { $("bridge-msg").textContent = "已注册：" + (await invoke("install_browser_bridge")).split("\n")[0]; }

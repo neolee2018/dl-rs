@@ -6,12 +6,12 @@
 - `crates/dl-daemon`：后台队列（`queue.json`、`settings.json`），平均/最高速度统计
 - `crates/dl-cli`：`dl` 命令（下载、队列、`config`、`info`、`daemon`）
 - `crates/dl-nmhost`：浏览器 Native Messaging 桥（仅 Chromium 系）
-- `extension/`：MV3 扩展（嗅探、接管、请求头捕获、通知、弹窗队列）
+- `extension/`：MV3 扩展（嗅探、接管、请求头捕获、弹窗队列）；`notify.js` 是下载完成/失败通知的纯逻辑（每个任务最后状态存在 `chrome.storage.local` 的 `notifyState`，防重复），嗅探到媒体不再弹通知
 - `gui/`：Tauri 2 桌面端（`gui/ui` 前端，`gui/src-tauri` 后端，NSIS 安装包附带 yt-dlp）
 
 ## 构建与测试
-- `cargo test --workspace`、`cargo clippy --workspace --all-targets`（v0.6.0：Rust 71 个测试）
-- `cd extension && node --test`（9 个测试）
+- `cargo test --workspace`、`cargo clippy --workspace --all-targets`（v0.6.1：Rust 76 个测试）
+- `cd extension && node --test`（v0.6.1：42 个测试，含用假 `chrome` 加载 `background.js` 的接线测试）
 - 部分测试需要 ffmpeg / yt-dlp，没装时自动跳过
 - GUI 只在 CI 的 windows-latest 上编译
 

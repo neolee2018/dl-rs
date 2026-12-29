@@ -17,9 +17,9 @@ send({ type: "ping" }).then((r) => {
 
 send({ type: "settings" }).then((s) => {
   $("takeover").checked = s.takeover;
-  $("notify").checked = s.notify !== false;
+  $("notify-done").checked = s.notifyDone !== false;
 });
-$("notify").onchange = (e) => send({ type: "settings", set: { notify: e.target.checked } });
+$("notify-done").onchange = (e) => send({ type: "settings", set: { notifyDone: e.target.checked } });
 $("takeover").onchange = (e) => send({ type: "settings", set: { takeover: e.target.checked } });
 
 // let the parser (yt-dlp or the built-in one) find the video on this page

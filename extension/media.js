@@ -82,12 +82,12 @@ export function classify(details, minSize = 512 * 1024) {
 
   const manifest = MANIFEST_TYPES[ct] || MANIFEST_EXT[ext];
   if (manifest) {
-    return { kind: manifest, key: `${manifest}:${u.origin}${u.pathname}`, mime: ct, size, url: details.url };
+    return { kind: manifest, key: `${manifest}:${u.origin}${u.pathname}`, mime: ct, size, url: details.url, headers: details.headers };
   }
   const isMedia = ct.startsWith("video/") || ct.startsWith("audio/") || (ct === "application/octet-stream" && MEDIA_EXT.test(u.pathname));
   if (!isMedia || ct === "video/mp2t" || SEGMENT_HINT.test(u.pathname)) return null;
   if (size && size < minSize) return null;
-  return { kind: ct.startsWith("audio/") ? "Audio" : "Video", key: `m:${u.origin}${u.pathname}`, mime: ct, size, url: details.url };
+  return { kind: ct.startsWith("audio/") ? "Audio" : "Video", key: `m:${u.origin}${u.pathname}`, mime: ct, size, url: details.url, headers: details.headers };
 }
 
 /** Pick formats out of YouTube's ytInitialPlayerResponse (page data). */
@@ -122,4 +122,11 @@ export function humanSize(n) {
     i++;
   }
   return `${n.toFixed(i ? 1 : 0)} ${u[i]}`;
+}
+
+/** Request headers worth replaying: Origin, Referer, Authorization, site X-* headers. */
+export function replayable(requestHeaders) {
+  return (requestHeaders || [])
+    .filter((h) => /^(origin|referer|authorization|x-[a-z0-9-]+)$/i.test(h.name) && h.value !== undefined)
+    .map((h) => [h.name, h.value]);
 }

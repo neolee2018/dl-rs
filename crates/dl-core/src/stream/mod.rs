@@ -138,6 +138,11 @@ impl StreamDownloader {
             }
             r = r.header(k, v);
         }
+        // a web player fetches playlists and segments cross-origin with an
+        // Origin header, and some CDNs refuse requests without it
+        if let Some(o) = origin_header(&self.opts.headers, url) {
+            r = r.header(header::ORIGIN, o);
+        }
         r
     }
 
@@ -145,7 +150,7 @@ impl StreamDownloader {
         let resp = self.request(url).send().await?;
         let s = resp.status();
         if !s.is_success() {
-            return Err(DlError::Status(s.as_u16()));
+            return Err(refused(s.as_u16(), "the playlist", url));
         }
         let final_url = resp.url().clone();
         Ok((resp.text().await?, final_url))
@@ -415,7 +420,11 @@ impl StreamDownloader {
         }
         let resp = self.request(&k.url).send().await?;
         if !resp.status().is_success() {
-            return Err(DlError::Status(resp.status().as_u16()));
+            return Err(refused(
+                resp.status().as_u16(),
+                "the decryption key",
+                &k.url,
+            ));
         }
         let b = resp.bytes().await?;
         let key: [u8; 16] = b
@@ -431,6 +440,12 @@ impl StreamDownloader {
         loop {
             match self.try_fetch(s, path).await {
                 Ok(()) => return Ok(()),
+                Err(DlError::Status(st))
+                    if st != 416
+                        && (attempt >= self.opts.max_retries || (400..500).contains(&st)) =>
+                {
+                    return Err(refused(st, "a media segment", &s.url));
+                }
                 Err(e) if e.is_fatal() || attempt >= self.opts.max_retries => return Err(e),
                 Err(e) => {
                     attempt += 1;
@@ -590,6 +605,34 @@ impl StreamDownloader {
     }
 }
 
+/// The Origin a browser would send for `url` from the page in Referer,
+/// unless the caller already set one or the request is same-origin.
+pub fn origin_header(headers: &[(String, String)], url: &Url) -> Option<String> {
+    if headers
+        .iter()
+        .any(|(k, _)| k.eq_ignore_ascii_case("origin"))
+    {
+        return None;
+    }
+    let page = headers
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case("referer"))
+        .and_then(|(_, v)| Url::parse(v).ok())?;
+    (!same_origin(&page, url) && matches!(page.scheme(), "http" | "https"))
+        .then(|| page.origin().ascii_serialization())
+}
+
+/// An HTTP refusal with what was being fetched and from where.
+pub fn refused(status: u16, what: &str, url: &Url) -> DlError {
+    let host = url.host_str().unwrap_or("?");
+    let hint = match status {
+        401 | 403 => ": the server refused (the link may have expired or need the page's headers; play the video again and resend, or use \"Download this page's video\")",
+        404 | 410 => ": not found (the link has probably expired; play the video again and resend)",
+        _ => "",
+    };
+    DlError::Other(anyhow::anyhow!("HTTP {status} for {what} at {host}{hint}"))
+}
+
 pub fn same_origin(a: &Url, b: &Url) -> bool {
     a.scheme() == b.scheme()
         && a.host_str() == b.host_str()
@@ -683,6 +726,23 @@ fn assemble(work: &Path, t: &Track) -> Result<Vec<PathBuf>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn origin_from_referer_only_cross_origin() {
+        let h = vec![(
+            "Referer".to_string(),
+            "https://site.com/watch/1".to_string(),
+        )];
+        let cdn = Url::parse("https://cdn.net/a.m3u8").unwrap();
+        assert_eq!(origin_header(&h, &cdn).as_deref(), Some("https://site.com"));
+        assert_eq!(
+            origin_header(&h, &Url::parse("https://site.com/a.m3u8").unwrap()),
+            None
+        );
+        let mut h2 = h.clone();
+        h2.push(("Origin".into(), "https://player.site.com".into()));
+        assert_eq!(origin_header(&h2, &cdn), None, "captured Origin wins");
+    }
 
     #[test]
     fn detect_kind() {

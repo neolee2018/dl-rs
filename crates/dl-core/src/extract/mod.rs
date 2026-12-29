@@ -342,7 +342,13 @@ impl PageDownloader {
                 }
             };
             let _ = child_cancel;
-            let path = path?;
+            let path = match path {
+                Err(DlError::Status(st)) => {
+                    let u = Url::parse(&f.url).map_err(|e| anyhow::anyhow!("{e}"))?;
+                    return Err(crate::stream::refused(st, &format!("the {role}"), &u));
+                }
+                other => other?,
+            };
             done_bytes += child_progress.downloaded();
             self.progress.downloaded.store(done_bytes, Relaxed);
             std::fs::write(&marker, path.to_string_lossy().as_bytes())?;

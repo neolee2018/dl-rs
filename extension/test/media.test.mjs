@@ -51,3 +51,17 @@ test("player response summary", () => {
 test("totalSize falls back to content-length", () => {
   assert.equal(totalSize(200, H({ "content-length": "42" })), 42);
 });
+
+test("player headers are captured for replay, cookies are not", async () => {
+  const { replayable, classify } = await import("../media.js");
+  const h = replayable([
+    { name: "Origin", value: "https://site" },
+    { name: "Referer", value: "https://site/watch" },
+    { name: "Cookie", value: "a=1" },
+    { name: "X-Play-Token", value: "t" },
+    { name: "User-Agent", value: "UA" },
+  ]);
+  assert.deepEqual(h, [["Origin", "https://site"], ["Referer", "https://site/watch"], ["X-Play-Token", "t"]]);
+  const it = classify({ url: "https://cdn/x/index.m3u8", method: "GET", responseHeaders: [{ name: "content-type", value: "application/vnd.apple.mpegurl" }], headers: h });
+  assert.deepEqual(it.headers, h);
+});

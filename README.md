@@ -53,6 +53,8 @@
 ### 浏览器扩展（Chrome / Edge / Brave，不支持 Firefox）
 - 接管浏览器下载（>1 MB；大小未知时只接管常见下载类型），连同 Cookie、Referer、User-Agent 交给队列；表单 POST 产生的下载留给浏览器
 - 流媒体的 Cookie 只发给页面同源的请求，CDN 上的分片和密钥请求不带 Cookie
+- 嗅探时记下播放器实际发出的 Origin、Referer、Authorization 和站点自定义 X- 请求头，发送下载时一起转交；没有捕获到 Origin 时按 Referer 补上
+- 下载失败会写明是播放列表、密钥还是分片被拒、在哪个域名
 - 仅支持 Chromium 内核浏览器；Firefox 不支持 MV3 service worker，暂不可用
 - 嗅探页面媒体：视频/音频文件、HLS、DASH、YouTube googlevideo 流；弹窗里一键下载、查看队列进度、暂停/继续
 - YouTube 的 SABR 流（播放器协商、无文件地址）会标出且不能下载

@@ -45,7 +45,7 @@ for (const it of items) {
     const name = it.kind === "YouTube" || it.kind === "Video" || it.kind === "Audio" ? `${(tab.title || "video").replace(/[\\/:*?"<>|]/g, "_")}.${ext}` : "";
     const kind = it.kind === "HLS" ? "hls" : it.kind === "DASH" ? "dash" : "file";
     const base = (tab.title || "video").replace(/[\\/:*?"<>|]/g, "_");
-    const r = await send({ type: "download", url: it.url, referrer: tab.url, filename: kind === "file" ? name : `${base}.mp4`, kind });
+    const r = await send({ type: "download", url: it.url, referrer: tab.url, filename: kind === "file" ? name : `${base}.mp4`, kind, headers: it.headers });
     btn.textContent = r.ok ? "Sent" : "Failed";
     if (!r.ok) btn.title = r.error || "";
   };

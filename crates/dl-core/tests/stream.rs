@@ -73,6 +73,16 @@ async fn handler(
             .push((path.clone(), headers.contains_key(header::COOKIE)));
     }
     match path.as_str() {
+        "og/index.m3u8" => text("#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXTINF:2,\nseg0.ts\n#EXTINF:2,\nseg1.ts\n#EXT-X-ENDLIST\n".into(), m3u8),
+        p if p.starts_with("og/seg") => {
+            // like a CDN that only serves the site's own player
+            if headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()) != Some("https://site.example") {
+                return StatusCode::FORBIDDEN.into_response();
+            }
+            let n: usize = p.trim_start_matches("og/seg").trim_end_matches(".ts").parse().unwrap();
+            seg_bytes("o", n).into_response()
+        }
+        "nope/index.m3u8" => StatusCode::FORBIDDEN.into_response(),
         "xo/index.m3u8" => {
             // segments live on "another host": same server reached as localhost
             let host = headers.get(header::HOST).unwrap().to_str().unwrap().replace("127.0.0.1", "localhost");
@@ -426,4 +436,24 @@ async fn large_single_file_streams_and_resumes() {
         resumed_at >= 800_000,
         "second request continues the partial segment: {ranges:?}"
     );
+}
+
+#[tokio::test]
+async fn origin_is_sent_like_a_web_player_and_refusals_say_what_failed() {
+    let (base, _) = server().await;
+    let d = tmp();
+    let mut o = opts(format!("{base}/og/index.m3u8"), &d.0);
+    o.headers = vec![("Referer".into(), "https://site.example/watch/1".into())];
+    let out = StreamDownloader::new(o, None).unwrap().run().await.unwrap();
+    let want: Vec<u8> = (0..2).flat_map(|n| seg_bytes("o", n)).collect();
+    assert_eq!(std::fs::read(out).unwrap(), want);
+
+    let o = opts(format!("{base}/nope/index.m3u8"), &d.0);
+    let e = StreamDownloader::new(o, None)
+        .unwrap()
+        .run()
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("HTTP 403 for the playlist at 127.0.0.1"), "{e}");
 }

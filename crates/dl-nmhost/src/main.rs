@@ -56,9 +56,12 @@ struct DownloadReq {
     dir: Option<String>,
     #[serde(default)]
     connections: Option<usize>,
-    /// "file", "hls" or "dash"
+    /// "auto", "file", "hls", "dash" or "page"
     #[serde(default)]
     kind: Option<String>,
+    /// request headers captured from the player, as [name, value] pairs
+    #[serde(default)]
+    headers: Option<Vec<(String, String)>>,
 }
 
 #[derive(Serialize, Default)]
@@ -202,6 +205,17 @@ fn dl_path() -> Result<PathBuf> {
     Ok(p)
 }
 
+/// Player headers worth replaying: Origin, Referer, Authorization and the
+/// site's own `X-*` headers. Never hop-by-hop or body headers, or Cookie
+/// (cookies come from the browser's jar for the right domain).
+fn forwardable(name: &str) -> bool {
+    let n = name.to_ascii_lowercase();
+    matches!(n.as_str(), "origin" | "referer" | "authorization")
+        || (n.starts_with("x-")
+            && n.len() > 2
+            && n.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
+}
+
 /// Turn the extension's message into a queue entry. Cookies travel in the
 /// task (over the local socket), never on a command line.
 fn new_task(req: &DownloadReq) -> Result<dl_ipc::NewTask> {
@@ -214,6 +228,14 @@ fn new_task(req: &DownloadReq) -> Result<dl_ipc::NewTask> {
     }
     if let Some(c) = req.cookies.as_deref().filter(|c| !c.is_empty()) {
         headers.push(("Cookie".to_string(), c.to_string()));
+    }
+    // headers the page's player actually sent with the media request
+    for (k, v) in req.headers.iter().flatten() {
+        if !forwardable(k) || v.contains(['\r', '\n']) {
+            continue;
+        }
+        headers.retain(|(x, _)| !x.eq_ignore_ascii_case(k));
+        headers.push((k.clone(), v.clone()));
     }
     // only a bare name; never let the page choose a path
     let filename = match req.filename.as_deref().filter(|f| !f.is_empty()) {
@@ -396,6 +418,32 @@ mod tests {
         let bad: DownloadReq =
             serde_json::from_value(serde_json::json!({"url": "file:///etc/passwd"})).unwrap();
         assert!(new_task(&bad).is_err());
+    }
+
+    #[test]
+    fn captured_headers_are_filtered() {
+        let req: DownloadReq = serde_json::from_value(serde_json::json!({
+            "url": "https://cdn/a.m3u8", "referrer": "https://site/page", "cookies": "a=1",
+            "headers": [["Origin", "https://site"], ["Referer", "https://site/player"], ["X-Token", "t"],
+                        ["Cookie", "evil=1"], ["Host", "x"], ["X-Bad", "a\r\nInjected: 1"]]
+        })).unwrap();
+        let t = new_task(&req).unwrap();
+        let get = |k: &str| {
+            t.headers
+                .iter()
+                .filter(|(x, _)| x.eq_ignore_ascii_case(k))
+                .map(|(_, v)| v.as_str())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            get("referer"),
+            ["https://site/player"],
+            "player's Referer replaces the tab URL"
+        );
+        assert_eq!(get("origin"), ["https://site"]);
+        assert_eq!(get("x-token"), ["t"]);
+        assert_eq!(get("cookie"), ["a=1"], "cookies only from the jar");
+        assert!(get("host").is_empty() && get("x-bad").is_empty());
     }
 
     #[test]

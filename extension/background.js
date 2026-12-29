@@ -3,11 +3,12 @@
 //  2. sniffs media responses per tab (video/audio files, HLS/DASH manifests,
 //     YouTube googlevideo streams) and lists them in the popup
 
-import { classify } from "./media.js";
+import { classify, replayable } from "./media.js";
 
 const HOST = "com.neolee.dl";
 const DEFAULTS = { takeover: true, minTakeover: 1024 * 1024, connections: 8, minMedia: 512 * 1024 };
 const methods = new Map(); // requestId -> method
+const sent = new Map(); // requestId -> request headers worth replaying
 const bypass = new Set(); // URLs the user wants the browser to handle
 
 async function settings() {
@@ -38,7 +39,7 @@ async function cookieHeader(url) {
   }
 }
 
-export async function sendToDl({ url, referrer, filename, kind }) {
+export async function sendToDl({ url, referrer, filename, kind, headers }) {
   const s = await settings();
   return native({
     action: "download",
@@ -48,6 +49,7 @@ export async function sendToDl({ url, referrer, filename, kind }) {
     referrer: referrer || "",
     filename: filename || "",
     cookies: await cookieHeader(url),
+    headers: Array.isArray(headers) ? headers : [],
     userAgent: navigator.userAgent,
     connections: s.connections,
   });
@@ -114,18 +116,35 @@ chrome.webRequest.onBeforeRequest.addListener(
   FILTER
 );
 
+// what the player sent: Origin, Referer, Authorization and site X-* headers
+chrome.webRequest.onBeforeSendHeaders.addListener(
+  (d) => {
+    if (d.tabId >= 0) {
+      const h = replayable(d.requestHeaders);
+      if (h.length) sent.set(d.requestId, h);
+    }
+  },
+  FILTER,
+  ["requestHeaders", "extraHeaders"]
+);
+
 chrome.webRequest.onHeadersReceived.addListener(
   (d) => {
     if (d.tabId < 0) return;
     const method = methods.get(d.requestId) || "GET";
+    const headers = sent.get(d.requestId);
     methods.delete(d.requestId);
-    record(d.tabId, { ...d, method });
+    sent.delete(d.requestId);
+    record(d.tabId, { ...d, method, headers });
   },
   FILTER,
   ["responseHeaders"]
 );
 
-chrome.webRequest.onErrorOccurred.addListener((d) => methods.delete(d.requestId), FILTER);
+chrome.webRequest.onErrorOccurred.addListener((d) => {
+  methods.delete(d.requestId);
+  sent.delete(d.requestId);
+}, FILTER);
 
 const tabKey = (tabId) => `tab:${tabId}`;
 let queue = Promise.resolve();
@@ -143,6 +162,7 @@ async function record(tabId, details) {
       old.hits = (old.hits || 1) + 1;
       old.size = Math.max(old.size || 0, item.size || 0);
       if (item.url) old.url = item.url;
+      if (item.headers) old.headers = item.headers;
     } else {
       list.push({ ...item, hits: 1, seen: Date.now() });
     }

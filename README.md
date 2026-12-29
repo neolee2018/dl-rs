@@ -78,7 +78,7 @@ cargo test --workspace             # 单元 + 集成测试（装了 ffmpeg 时�
 cd gui && npx @tauri-apps/cli@2 build   # 图形界面 + 安装包（需先构建上面两个）
 ```
 
-推送 `v*` 标签后 GitHub Actions 自动编译并发布：Windows（安装版、免安装版、命令行）和 Linux 命令行；macOS 命令行包只在 GitHub 分配到 macOS 编译机时才有，v0.4.x 没有 macOS 包。
+推送 `v*` 标签后 GitHub Actions 自动编译并发布：Windows（安装版、免安装版、命令行）和 Linux 命令行；以及 macOS（Apple 芯片）命令行包。macOS 包依赖 GitHub 的 macOS 编译机，偶尔分配不到时那一版会缺 macOS 包（v0.4.0 就缺）。
 
 ## 结构
 

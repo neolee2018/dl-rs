@@ -13,6 +13,7 @@
 pub mod config;
 pub mod engine;
 pub mod error;
+pub mod extract;
 pub mod fileio;
 pub mod filename;
 pub mod job;
@@ -25,5 +26,6 @@ pub mod stream;
 pub use config::DownloadOptions;
 pub use engine::{CancelHandle, Downloader, Progress};
 pub use error::DlError;
+pub use extract::{PageDownloader, PageInfo};
 pub use job::Job;
 pub use stream::{StreamDownloader, StreamKind};

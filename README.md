@@ -2,14 +2,15 @@
 
 轻量多连接下载工具（Rust）。下载核心参考 IDM 的动态分段机制，去掉内核驱动和自研协议栈。
 
-包含：下载引擎、后台队列、命令行、HLS/DASH 流媒体下载、浏览器扩展、Windows 图形界面和安装包。
+包含：下载引擎、后台队列、命令行、HLS/DASH 流媒体下载、网页视频解析、浏览器扩展、Windows 图形界面和安装包。
 
 ## 安装（Windows 10/11）
 
 1. 从 [Releases](https://github.com/neolee2018/dl-rs/releases) 下载 `dl-rs-<版本>-windows-x64-setup.exe` 并安装（装在当前用户下，不需要管理员权限）
 2. 安装程序会自动注册浏览器桥接
 3. 打开 dl-rs → 设置，复制扩展目录；在 `chrome://extensions` 或 `edge://extensions` 开启开发者模式 → "加载已解压的扩展程序" → 选该目录
-4. 下载 HLS/DASH 视频时需要 ffmpeg 合并（放到 dl-rs 安装目录或 PATH 里即可）；没有 ffmpeg 时保存为 `.ts` 或分开的音视频文件
+4. Windows 安装包已附带 yt-dlp（网页视频解析）；站点改版导致解析失败时，在安装目录运行 `yt-dlp -U` 更新
+5. 下载 HLS/DASH 视频时需要 ffmpeg 合并（放到 dl-rs 安装目录或 PATH 里即可）；没有 ffmpeg 时保存为 `.ts` 或分开的音视频文件
 
 也可以用免安装版 `windows-x64-portable.zip`：解压后运行 `install.bat` 注册浏览器桥接，再运行 `dl-rs.exe`。
 
@@ -36,6 +37,14 @@
 - 分片并发下载、可断点续传；最后用 ffmpeg 无损封装成 mp4
 - 有 DRM 的流（SAMPLE-AES、Widevine/PlayReady）会直接拒绝，不做破解
 
+### 网页视频解析
+- 给一个视频页面地址（命令行 `--kind page`、界面选「网页视频」、扩展弹窗「Download this page's video」或右键菜单）
+- 有 yt-dlp 时用它解析各大站点（找 `DL_YTDLP`、程序目录、PATH），只取真实媒体地址，下载仍走本工具的多连接 / HLS / DASH 引擎；视频音频分开时用 ffmpeg 合并
+- 没有 yt-dlp 或解析失败时用内置通用解析：`<video>/<source>`、og:video / twitter:player:stream、JSON-LD contentUrl、页面脚本里的 m3u8/mpd/mp4 地址
+- 页面 Cookie 只发给同源的媒体地址
+- `dl info <页面>` 列出解析结果和全部格式
+- 不处理 DRM；下载站点内容请遵守该站服务条款
+
 ### 后台队列
 - `dl daemon` 常驻后台，任务存在 `queue.json`，重启后自动继续
 - 同时下载数、默认目录、连接数可配置（`settings.json`）
@@ -60,6 +69,8 @@
 dl <URL>                                   # 前台下载（自动识别 .m3u8/.mpd）
 dl -c 16 -d D:\Downloads <URL>
 dl --kind hls -o show.mp4 <URL>
+dl --kind page <视频页面>                  # 解析网页里的视频
+dl info <视频页面>                         # 只看解析结果
 dl -H "Cookie: a=b" --referer <页面> <URL>
 
 dl add <URL>                               # 加入后台队列（自动启动守护进程）

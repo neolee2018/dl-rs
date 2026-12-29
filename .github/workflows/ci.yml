@@ -39,6 +39,9 @@ jobs:
             . -> target
             gui/src-tauri -> target
       - run: cargo build --release -p dl-cli -p dl-nmhost
+      - name: fetch yt-dlp (bundled page parser, Unlicense)
+        shell: bash
+        run: curl -fsSL -o target/release/yt-dlp.exe https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe
       - working-directory: gui
         run: npx --yes @tauri-apps/cli@2 build
       - uses: actions/upload-artifact@v4

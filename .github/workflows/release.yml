@@ -77,6 +77,9 @@ jobs:
             gui/src-tauri -> target
       - name: build CLI tools bundled with the app
         run: cargo build --release -p dl-cli -p dl-nmhost
+      - name: fetch yt-dlp (bundled page parser, Unlicense)
+        shell: bash
+        run: curl -fsSL -o target/release/yt-dlp.exe https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe
       - name: build app + installer
         working-directory: gui
         run: npx --yes @tauri-apps/cli@2 build
@@ -89,7 +92,7 @@ jobs:
           # portable build: same files the installer lays down
           d="dl-rs-${TAG}-windows-x64-portable"
           mkdir -p "$d"
-          cp gui/src-tauri/target/release/dl-rs.exe target/release/dl.exe target/release/dl-nmhost.exe "$d/"
+          cp gui/src-tauri/target/release/dl-rs.exe target/release/dl.exe target/release/dl-nmhost.exe target/release/yt-dlp.exe "$d/"
           cp -r extension "$d/extension"
           rm -rf "$d/extension/test" "$d/extension/package.json"
           cp packaging/install.bat packaging/uninstall.bat README.md "$d/"

@@ -33,7 +33,7 @@ pub struct NewTask {
     pub filename: Option<String>,
     #[serde(default)]
     pub connections: Option<usize>,
-    /// "file" (default), "hls" or "dash"
+    /// "auto" (default), "file", "hls", "dash" or "page" (parse a web page)
     #[serde(default)]
     pub kind: Option<String>,
 }

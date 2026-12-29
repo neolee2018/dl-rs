@@ -17,6 +17,7 @@
   button { border: 0; background: #2563eb; color: #fff; border-radius: 6px; padding: 5px 10px; cursor: pointer; }
   button:disabled { background: #9ca3af; cursor: default; }
   .empty { padding: 16px 12px; color: #6b7280; }
+  .pagebar { display: flex; gap: 8px; align-items: center; padding: 8px 12px 0; }
   h2 { font-size: 11px; text-transform: uppercase; letter-spacing: .04em; color: #6b7280; margin: 0; padding: 8px 12px 4px; }
   .bar { height: 4px; background: #e5e7eb; border-radius: 2px; margin-top: 4px; overflow: hidden; }
   .bar > i { display: block; height: 100%; background: #2563eb; }
@@ -28,6 +29,7 @@
 </head>
 <body>
   <header><b>dl-rs</b><span id="host">checking host…</span></header>
+  <div class="pagebar"><button id="page-dl">Download this page's video</button><span id="page-msg" class="sub"></span></div>
   <h2>On this page</h2>
   <ul id="list"></ul>
   <h2>Downloads</h2>

@@ -61,7 +61,8 @@ struct Args {
     /// Seconds without data before a connection is restarted
     #[arg(long, default_value_t = 30)]
     read_timeout: u64,
-    /// What the URL is: auto (guess from .m3u8 / .mpd), file, hls or dash
+    /// What the URL is: auto (guess from .m3u8 / .mpd), file, hls, dash,
+    /// or page (a web page: find the video it plays)
     #[arg(long, default_value = "auto")]
     kind: String,
     /// Hide the progress bar
@@ -103,9 +104,18 @@ enum Cmd {
         referer: Option<String>,
         #[arg(long)]
         user_agent: Option<String>,
-        /// auto, file, hls or dash
+        /// auto, file, hls, dash or page
         #[arg(long, default_value = "auto")]
         kind: String,
+    },
+    /// Show the media a web page plays (uses yt-dlp when installed)
+    Info {
+        url: String,
+        #[arg(short = 'H', long = "header")]
+        headers: Vec<String>,
+        /// Print the raw result as JSON
+        #[arg(long)]
+        json: bool,
     },
     /// Show the queue
     List {
@@ -256,6 +266,45 @@ async fn run_cmd(cmd: Cmd) -> Result<()> {
             }
             tokio::time::sleep(Duration::from_secs(1)).await;
         },
+        Cmd::Info { url, headers, json } => {
+            let mut o = DownloadOptions::new(url);
+            o.headers = parse_headers(&headers)?;
+            let info = dl_core::extract::extract(&o).await?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&info)?);
+                return Ok(());
+            }
+            println!("title:     {}", info.title.as_deref().unwrap_or("-"));
+            println!("parser:    {}", info.extractor);
+            for (i, f) in info.choice().iter().enumerate() {
+                println!(
+                    "{}  {} {} {}",
+                    if i == 0 { "download:" } else { "        +" },
+                    f.kind,
+                    f.id,
+                    f.url
+                );
+            }
+            println!("formats:");
+            for f in &info.formats {
+                let res = f.height.map(|h| format!("{h}p")).unwrap_or_default();
+                let av = match (f.has_video(), f.has_audio()) {
+                    (true, true) => "video+audio",
+                    (true, false) => "video",
+                    (false, true) => "audio",
+                    _ => "",
+                };
+                let size = f
+                    .filesize
+                    .map(|s| HumanBytes(s).to_string())
+                    .unwrap_or_default();
+                println!(
+                    "  {:<10} {:<5} {:<6} {:<12} {:>10}  {}",
+                    f.id, f.kind, res, av, size, f.ext
+                );
+            }
+            Ok(())
+        }
         Cmd::Pause { id } => queue_call(Request::Pause { id }).map(|_| ()),
         Cmd::Resume { id } => queue_call(Request::Resume { id }).map(|_| ()),
         Cmd::Remove { id, delete } => queue_call(Request::Remove {

@@ -185,9 +185,16 @@ chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
 
 chrome.runtime.onInstalled.addListener(() => {
   chrome.contextMenus.create({ id: "dl-link", title: "Download with dl-rs", contexts: ["link", "video", "audio"] });
+  chrome.contextMenus.create({ id: "dl-page", title: "Download this page's video with dl-rs", contexts: ["page"] });
 });
 
 chrome.contextMenus.onClicked.addListener((info, tab) => {
+  if (info.menuItemId === "dl-page") {
+    if (tab?.url) sendToDl({ url: tab.url, referrer: tab.url, kind: "page" });
+    return;
+  }
   const url = info.linkUrl || info.srcUrl;
+  // a blob: video has no fetchable URL; parse the page instead
+  if (url && /^blob:/i.test(url) && tab?.url) return void sendToDl({ url: tab.url, referrer: tab.url, kind: "page" });
   if (url) sendToDl({ url, referrer: tab?.url });
 });

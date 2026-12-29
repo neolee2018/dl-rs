@@ -14,6 +14,14 @@ send({ type: "ping" }).then((r) => {
 send({ type: "settings" }).then((s) => ($("takeover").checked = s.takeover));
 $("takeover").onchange = (e) => send({ type: "settings", set: { takeover: e.target.checked } });
 
+// let the parser (yt-dlp or the built-in one) find the video on this page
+$("page-dl").disabled = !/^https?:/i.test(tab.url || "");
+$("page-dl").onclick = async () => {
+  $("page-dl").disabled = true;
+  const r = await send({ type: "download", url: tab.url, referrer: tab.url, kind: "page" });
+  $("page-msg").textContent = r.ok ? "added to the queue" : r.error || "failed";
+};
+
 const items = await send({ type: "list", tabId: tab.id });
 const ul = $("list");
 if (!items.length) {

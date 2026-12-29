@@ -438,7 +438,10 @@ impl Daemon {
                         });
                         t.rec.status = Status::Running;
                         t.rec.error = None;
-                        starts.push((id, dl, t.rec.file.is_none()));
+                        // page parsing can take a while (yt-dlp); it picks its own
+                        // unique name, so it does not hold up other tasks
+                        let page = t.rec.spec.kind.as_deref() == Some("page");
+                        starts.push((id, dl, t.rec.file.is_none() && !page));
                     }
                     Err(e) => {
                         t.rec.status = Status::Failed;

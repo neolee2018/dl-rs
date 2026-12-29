@@ -9,12 +9,13 @@
   <header>
     <div class="brand">dl-rs</div>
     <form id="add">
-      <input id="url" type="text" placeholder="粘贴下载链接、m3u8 或 mpd 地址，回车添加" autocomplete="off" spellcheck="false">
+      <input id="url" type="text" placeholder="粘贴下载链接、m3u8/mpd 地址，或选「网页视频」粘贴视频页面地址" autocomplete="off" spellcheck="false">
       <select id="kind" title="类型">
         <option value="auto">自动</option>
         <option value="file">文件</option>
         <option value="hls">HLS</option>
         <option value="dash">DASH</option>
+        <option value="page">网页视频</option>
       </select>
       <button type="submit" class="primary">添加</button>
     </form>

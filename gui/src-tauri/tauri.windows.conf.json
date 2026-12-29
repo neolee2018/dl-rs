@@ -3,7 +3,8 @@
     "resources": {
       "../../target/release/dl.exe": "dl.exe",
       "../../target/release/dl-nmhost.exe": "dl-nmhost.exe",
-      "../../extension/": "extension/"
+      "../../extension/": "extension/",
+      "../../target/release/yt-dlp.exe": "yt-dlp.exe"
     },
     "windows": {
       "nsis": {
